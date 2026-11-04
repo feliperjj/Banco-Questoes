@@ -73,6 +73,22 @@ def test_horizontal_grade_accepts_zero_padding_after_partial_rows(tmp_path):
     assert [out["answers"][value]["resposta"] for value in range(61, 71)] == answers[:10]
 
 
+def test_cargo_matrix_matches_answer_cells_to_split_numbered_headers(tmp_path):
+    path = tmp_path / "cargo-matrix.pdf"
+    path.write_bytes(b"pdf")
+    rows = [(250 + index * 40, 20, "0.") for index in range(3)]
+    rows += [(250 + index * 40, 30, f".{index + 1}") for index in range(3)]
+    rows += [(5, 60, "AGENTE"), (45, 60, "ADMINISTRATIVO"), (105, 60, "I")]
+    rows += [(250 + index * 40, 60, answer) for index, answer in enumerate(("A", "B", "C"))]
+    pdf = _Pdf([_Page(rows, "0. 0. 0.\n.1 .2 .3\nAGENTE ADMINISTRATIVO I A B C")])
+    with patch("src.importador.gabarito_fonte.pdfplumber.open", return_value=pdf):
+        out = extract_answer_evidence(path, cargo="AGENTE ADMINISTRATIVO I",
+                                      expected_answers={1: "A", 2: "B", 3: "C"})
+    assert not out["issues"]
+    assert {n: item["resposta"] for n, item in out["answers"].items()} == {1: "A", 2: "B", 3: "C"}
+    assert {item["metodo"] for item in out["answers"].values()} == {"cargo_numbered_matrix"}
+
+
 def test_multiprova_selects_requested_occurrence_even_equal_answer(tmp_path):
     path = tmp_path / "multi.pdf"
     path.write_bytes(b"pdf")

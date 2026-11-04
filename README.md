@@ -32,7 +32,7 @@ O objetivo não é fingir que todo PDF possui o mesmo formato. O objetivo é aut
 - Aplicação de gabarito e classificação por intervalos.
 - Edição e exclusão lógica de questões.
 - Revisão guiada das pendências da lista, com original e conteúdo salvo lado a lado, instruções por motivo e navegação entre questões.
-- Correção de um campo por vez e releitura assistida de um recorte do PDF, com nova versão pendente de conferência.
+- Correção manual de um campo por vez e releitura textual opcional de um recorte do PDF, com nova versão pendente de conferência.
 - Busca por enunciado, disciplina, categoria, banca e tipo.
 - Geração de provas aleatórias em uma tela própria, com filtros e limite de tempo.
 - Lista separada de provas importadas, com indicação de gabarito pronto e acesso direto para resolvê-las na ordem original.
@@ -48,10 +48,11 @@ O objetivo não é fingir que todo PDF possui o mesmo formato. O objetivo é aut
 
 - [Caderno técnico](docs/CADERNO_TECNICO.md): evolução, conceito, arquitetura, banco de dados e decisões de código.
 - [Cérebro operacional](docs/PROJECT_BRAIN.md): contratos, checklist de regressão, riscos e matriz de validação.
-- [Assistência de IA local](docs/IA_LOCAL.md): releitura sob demanda, comparação de evidências, avaliação e exemplos para futura especialização, sem API paga.
 - [Plano do funil de análises](docs/PLANO_ACAO_FUNIL_ANALISES_LUNA.md) e [relatório da execução](docs/RELATORIO_FUNIL_ANALISES_LUNA.md): decisões, validações, estado do acervo e pendências humanas.
 - [Reparação automática do acervo](docs/RELATORIO_REPARACAO_AUTOMATICA_2026-10-27.md): resultado atualizado por prova, limites da verificação e backups.
 - [Relatório de reimportação](docs/RELATORIO_REIMPORTACAO_SAMPLES.md): resultado por sample, bancas, disciplinas, gabaritos e pendências.
+- [Acervo após a reimportação completa](docs/RELATORIO_REIMPORTACAO_ATIVAS_2026-11-04.md): quantidade pronta para resolver e pendências atuais.
+- [Disponibilidade em 3 de novembro](docs/RELATORIO_DISPONIBILIDADE_QUESTOES_2026-11-03.md): registro anterior à importação manual e à reimportação completa.
 - [Screenshots das telas](docs/screenshots/): referência visual da interface.
 
 O caderno explica por que as decisões foram tomadas. O cérebro operacional deve ser consultado antes de modificar uma regra existente.

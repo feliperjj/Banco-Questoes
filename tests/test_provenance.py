@@ -110,6 +110,37 @@ def test_fonte_alterada_retira_versao_de_elegibilidade(tmp_path):
     assert repo.contar_questoes_elegiveis() == 0
 
 
+def test_mudanca_em_outra_entrada_do_catalogo_nao_invalida_certificado(tmp_path, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+    import src.models.provenance_service as provenance
+
+    root = tmp_path
+    sample_root = root / "samples"
+    config_root = root / "config"
+    sample_root.mkdir()
+    config_root.mkdir()
+    book = sample_root / "book.pdf"
+    answer = sample_root / "answer.pdf"
+    book.write_bytes(b"book")
+    answer.write_bytes(b"answer")
+    catalog = {
+        "book.pdf": {"gabarito": "answer.pdf", "cargo": "Cargo", "codigo": "1", "prova": "Prova 1", "confirmado": True, "evidencia": "fixture"},
+        "other.pdf": {"gabarito": "other-answer.pdf", "cargo": "Outro", "codigo": "2", "prova": "Prova 2", "confirmado": True, "evidencia": "fixture"},
+    }
+    (config_root / "gabaritos.json").write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(provenance, "ROOT_DIR", root)
+    monkeypatch.setattr(provenance.read_batch, "record", lambda *_: SimpleNamespace(localizacao=str(book), sha256=hashlib.sha256(book.read_bytes()).hexdigest()))
+    ref = SimpleNamespace(parte="conteudo", documento_fonte_id=1)
+    book_hash = hashlib.sha256(book.read_bytes()).hexdigest()
+    manifest = {
+        "identidade": {"catalogo_chave": "book.pdf", "catalogo_sha256": "hash-do-catalogo-anterior"},
+        "escopo": {"prova": "Prova 1", "cargo": "Cargo", "codigo": "1", "versao": "sha256:" + book_hash},
+    }
+
+    provenance._verify_automatic_identity(manifest, [ref])
+
+
 def test_importacao_guarda_origem_execucao_e_invalidacao_ao_juntar_evidencia(tmp_path):
     path = tmp_path / "importacao.db"
     source = tmp_path / "source.pdf"

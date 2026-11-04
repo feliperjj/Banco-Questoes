@@ -187,13 +187,13 @@ def test_fila_ui_nao_transfere_decisoes_entre_questoes_e_mostra_acao(tmp_path):
     first, second = [_question(n) for n in (1, 2)]
     approve_with_evidence(first, tmp_path / 'original.pdf', 'A')
     dialog = QuestionSourceReviewDialog(first, question_ids=[first, second])
-    dialog.rationale.setPlainText('Justificativa da primeira questão')
+    dialog.confirmation.setChecked(True)
     assert dialog.content_decision.currentData() == 'conferido'
     dialog.queue_next.click()
     assert dialog.question_id == second
     assert dialog.content_decision.currentData() == 'pendente'
     assert dialog.answer_decision.currentData() == 'desconhecido'
-    assert dialog.rationale.toPlainText() == ''
+    assert not dialog.confirmation.isChecked()
     assert dialog.question_pdf.source_id is None
     assert dialog.pending_selector.count() > 0
     assert dialog.pending_action.text()

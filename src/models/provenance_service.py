@@ -328,11 +328,13 @@ def _verify_automatic_identity(manifest: dict, refs: list[EvidenciaQuestao], tex
     key = identity.get("catalogo_chave")
     if key:
         config_path = ROOT_DIR / "config" / "gabaritos.json"
-        if identity.get("catalogo_sha256") != _hash_file(config_path):
-            raise ValueError("catalogo_alterado")
         from src.importador.catalogo import carregar_catalogo, normalizar_chave
         snapshot = _source_read_snapshot.get()
-        catalog_key = ('catalog', identity.get('catalogo_sha256'))
+        # A certificate is bound to this proof's catalog entry and source hashes.
+        # Hashing the whole catalog made an unrelated new proof invalidate every
+        # existing certificate, even when its own binding remained unchanged.
+        catalog_digest = _hash_file(config_path)
+        catalog_key = ('catalog', catalog_digest)
         if snapshot is not None and catalog_key in snapshot['values']:
             catalog = snapshot['values'][catalog_key]
         else:
@@ -476,6 +478,15 @@ def _verify_source_claims(manifest: dict, refs: list[EvidenciaQuestao], version:
         presentation_ids = {item["evidencia_id"] for item in manifest["apresentacao"]["questao"]}
         content_refs = [ref for ref in refs if ref.parte == "conteudo" and ref.id in presentation_ids]
         answer_refs = [ref for ref in refs if ref.parte == "gabarito"]
+        matrix_refs = [ref for ref in answer_refs
+                       if json.loads(ref.escopo_json or "{}").get("metodo_evidencia_gabarito") == "cargo_numbered_matrix"]
+        if matrix_refs:
+            # A cargo matrix proves the answer through a numbered column and
+            # the selected cargo row. Keep the stored rectangle on the answer
+            # glyph itself; re-run that scoped extraction to verify the column
+            # relationship instead of searching a tall crop containing every
+            # other cargo's answer in the same column.
+            answer_refs = matrix_refs
         if not content_refs or not answer_refs:
             raise ValueError("evidencias_conteudo_gabarito_ausentes")
         context_refs = [ref for ref in refs if ref.parte == "contexto"]
@@ -500,7 +511,8 @@ def _verify_source_claims(manifest: dict, refs: list[EvidenciaQuestao], version:
             pieces[label].append(normalized)
             raw_pieces[label].append(_norm_source_text(raw_text))
         pieces = {key: [" ".join(value), " ".join(raw_pieces[key])] for key, value in pieces.items()}
-        for label in ("conteudo", "gabarito"):
+        matrix_method = bool(matrix_refs)
+        for label in (("conteudo",) if matrix_method else ("conteudo", "gabarito")):
             terms = manifest["identidade"].get(label + "_termos", [])
             if any(not _norm_source_text(str(term)) or not any(_norm_source_text(str(term)) in variant for variant in pieces[label]) for term in terms):
                 raise ValueError(label + "_alegado_nao_consta_na_fonte")
@@ -513,11 +525,36 @@ def _verify_source_claims(manifest: dict, refs: list[EvidenciaQuestao], version:
             raise ValueError("conteudo_nao_confirmado_na_fonte")
         support = _norm_source_text(content.get("texto_apoio") or "")
         if support and not any(support in variant for variant in pieces["contexto"]):
-            raise ValueError("contexto_nao_confirmado_na_fonte")
+            presentation = manifest.get("apresentacao") or {}
+            full_page_context = bool(presentation.get("contexto_caderno_completo")) and any(
+                ref.parte == "contexto" and ref.pagina is not None
+                and float(ref.x0 or 0) <= 2 and float(ref.y0 or 0) <= 2
+                and abs(float(ref.x1 or 0) - float(ref.largura_pagina or 0)) <= 2
+                and abs(float(ref.y1 or 0) - float(ref.altura_pagina or 0)) <= 2
+                for ref in refs
+            )
+            if not full_page_context:
+                raise ValueError("contexto_nao_confirmado_na_fonte")
         answer = str(content.get("gabarito") or "").strip()
-        aliases = {"Certo": {"certo", "c"}, "Errado": {"errado", "e"}}.get(answer, {_norm_source_text(answer)})
-        if not aliases or not any(re.search(rf"(?:^|\s)0*{number}\s+{re.escape(token)}(?:\s|$)", variant) for token in aliases for variant in pieces["gabarito"]):
-            raise ValueError("gabarito_nao_confirmado_na_fonte")
+        if matrix_method:
+            scope = json.loads(matrix_refs[0].escopo_json or "{}")
+            from src.importador.gabarito_fonte import extract_answer_evidence
+            extracted = extract_answer_evidence(
+                read_batch.record(DocumentoFonte, matrix_refs[0].documento_fonte_id).localizacao,
+                cargo=scope.get("cargo"), expected_answers={int(number): answer},
+            )
+            observed = extracted.get("answers", {}).get(int(number))
+            if not observed or _norm_source_text(observed.get("resposta")) != _norm_source_text(answer):
+                raise ValueError("gabarito_nao_confirmado_na_fonte")
+            box = observed["region"]["bbox"]
+            ref = next((item for item in matrix_refs if item.pagina == observed["region"]["page"]), None)
+            if ref is None or any(abs(float(actual) - float(expected)) > 2 for actual, expected in zip(
+                    (ref.x0, ref.y0, ref.x1, ref.y1), box)):
+                raise ValueError("gabarito_regiao_nao_corresponde")
+        else:
+            aliases = {"Certo": {"certo", "c"}, "Errado": {"errado", "e"}}.get(answer, {_norm_source_text(answer)})
+            if not aliases or not any(re.search(rf"(?:^|\s)0*{number}\s+{re.escape(token)}(?:\s|$)", variant) for token in aliases for variant in pieces["gabarito"]):
+                raise ValueError("gabarito_nao_confirmado_na_fonte")
         if any(not _norm_source_text(str(alt.get("texto") or "")) or
                not any(_norm_source_text(str(alt["texto"])) in variant for variant in pieces["conteudo"])
                for alt in content.get("alternativas", [])):
@@ -1079,7 +1116,9 @@ def review_answer(
         expected_cargo = str(_version_content(version).get("cargo") or "").strip()
         if expected_cargo and any(json.loads(item.escopo_json or "{}").get("cargo") != expected_cargo for item in references):
             raise ValueError("O cargo declarado no gabarito diverge do cargo desta versão.")
-        if len({json.dumps(json.loads(item.escopo_json or "{}"), sort_keys=True) for item in references}) > 1:
+        scope_fields = ('prova', 'cargo', 'codigo', 'versao', 'situacao_gabarito')
+        scopes = (json.loads(item.escopo_json or '{}') for item in references)
+        if len({json.dumps({key: value.get(key) for key in scope_fields}, sort_keys=True) for value in scopes}) > 1:
             raise ValueError("As evidências de gabarito pertencem a escopos diferentes.")
         content_review = (RevisaoConteudo.select().where(
             (RevisaoConteudo.questao_versao == version_id)
@@ -1289,6 +1328,16 @@ def assess_version(version_id: int) -> dict:
                 "verificacao_automatica",
                 "Gabarito preliminar fornecido e aceito para estudo; não é confirmação definitiva.",
                 part="gabarito", action="Mantenha o status preliminar até a confirmação definitiva."))
+    if version.execucao_extracao_id:
+        parameters = json.loads(version.execucao_extracao.parametros_json or '{}')
+        if 'apresentacao_original' in parameters:
+            from src.importador.apresentacao_original import carregar_apresentacao
+            if carregar_apresentacao(version) is None:
+                issue = _diagnostic('recorte_original_pendente', 'recursos', 'bloqueio', 'objetiva',
+                    'O recorte original da questão ou do texto de apoio está ausente ou não foi confirmado.',
+                    part='conteudo', action='Confira os limites no PDF e refaça a importação do recorte.')
+                diagnostics.append(issue)
+                blocked.append(issue)
     released = not blocked and not decisions and (bool(content_refs and answer_refs) or automatic["valida"])
     if any(item["codigo"] in {"fonte_alterada", "fonte_ausente", "escopo_divergente", "snapshot_desatualizado"} for item in diagnostics):
         stage = "identidade_fonte"

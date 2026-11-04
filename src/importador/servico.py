@@ -61,6 +61,24 @@ def importar_caderno(caminho, *, perfil_escolhido=None, perfis_paginas=None):
         avisos.append('Numeração repetida: '+', '.join(map(str,duplicados)))
     if faltantes:
         avisos.append('Números não reconhecidos (ou ausentes neste recorte): '+', '.join(map(str,faltantes)))
+    if Path(caminho).suffix.lower() == '.pdf' and qs:
+        from hashlib import sha256
+        from src.config import IMAGE_DIR
+        from .lote_verificado import _extract_geometry
+        from .apresentacao_original import preparar_apresentacoes
+        digest = sha256(Path(caminho).read_bytes()).hexdigest()
+        geometry = _extract_geometry(Path(caminho), qs, IMAGE_DIR / 'previa-importacao' / digest[:16])
+        presentations = preparar_apresentacoes(geometry, qs)
+        for question in qs:
+            item = presentations[str(question['numero'])]
+            question['original_pdf'] = True
+            question['apresentacao_fonte'] = None if item['pendencias'] else item['apresentacao']
+            question['previa_original'] = (dict(item['apresentacao'], pendencias=item['pendencias'])
+                if item['apresentacao'] and item['apresentacao'].get('questao') else None)
+            question['pendencias_recorte'] = item['pendencias']
+        pending = sum(bool(item['pendencias']) for item in presentations.values())
+        if pending:
+            avisos.append(f'{pending} questão(ões) com recorte original pendente de revisão.')
     if declarada and len(qs)!=declarada:
         avisos.append(f'A fonte declara {declarada} questões; foram reconhecidas {len(qs)}.')
     for q in qs:

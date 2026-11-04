@@ -5,21 +5,18 @@
 1. Abra **Questões** e ajuste a busca ou o filtro do funil.
 2. Clique em **Revisar pendências da lista**. A avaliação usa a versão atual de
    cada questão da lista e inclui somente registros ativos ainda não liberados.
-3. Escolha o motivo da pendência. A orientação informa a ação necessária.
-4. Use **Conferir esta pendência** para abrir a fonte relacionada. O recorte
-   original e o conteúdo salvo aparecem lado a lado. A aba **Página completa**
-   mantém acesso ao restante do documento; **Ajustar recorte** expõe os limites.
-5. Em **Conteúdo e decisões**, informe responsável, justificativa e evidências e
-   registre as decisões de conteúdo e gabarito separadamente.
-6. Avance pela fila. Decisões, justificativa e escopo da questão anterior não
+3. Confira o original indicado na tela. O texto extraído fica disponível apenas
+   quando você marcar **Ver texto extraído para comparação**.
+4. Marque que conferiu e clique em **Confirmar conteúdo** ou, na aba Gabarito,
+   **Confirmar resposta**. A página e a decisão são registradas juntas. Não é
+   necessário preencher nome ou justificativa; o histórico descreve a ação
+   realizada pelo usuário local, sem presumir identidade pessoal.
+5. **Mais opções** contém identificação da prova, limites do recorte e decisões
+   avançadas. Os botões dessas decisões ficam nessa aba, sem repetição no rodapé.
+6. Avance pela fila. A confirmação e o escopo da questão anterior não
    ficam preenchidos na próxima. Fechar e reabrir a fila reavalia as pendências.
 
 ## Corrigir um campo
-
-O botão **Conferir com IA local** oferece transcrição assistida do recorte para
-enunciado, apoio e uma alternativa por vez, com confronto PDF/OCR/IA e cache.
-A sugestão continua pendente e não libera a questão. Veja instalação,
-limites, avaliação e coleta de exemplos em [IA local](IA_LOCAL.md).
 
 **Corrigir somente este campo** permite escolher enunciado, apoio, alternativas,
 gabarito ou número oficial. O formulário mostra o valor atual e a proposta.
@@ -42,8 +39,8 @@ mantêm seus snapshots e notas.
 - A visualização do recorte funciona também em páginas sem texto extraível.
   A releitura textual avisa quando exige correção manual; não executa OCR nessa
   ação nem libera uma questão por reconhecimento aproximado.
-- Fontes ausentes ou alteradas bloqueiam sua releitura, visualização assistida e
-  aplicação de propostas relidas. As decisões continuam sujeitas à autoridade
+- Fontes ausentes ou alteradas bloqueiam sua releitura e a aplicação de
+  propostas relidas. As decisões continuam sujeitas à autoridade
   de elegibilidade do domínio.
 - Fila e contagem filtrada usam snapshots de leitura com até 100 e 250 questões,
   respectivamente, incluindo somente alternativas, versões, evidências e fontes relacionadas.

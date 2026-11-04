@@ -142,8 +142,6 @@ def test_recorte_visual_nativo_preserva_tabela_e_formula(tmp_path, monkeypatch):
     review.scope_cargo.setPlainText("analista de sistemas")
     review.scope_code.setPlainText("A123")
     review.scope_version.setPlainText("1")
-    review.reviewer.setPlainText("Revisora de teste")
-    review.rationale.setPlainText("Conferi a tabela, a formula e todas as alternativas na pagina original.")
     review._record_content_evidence()
     review.answer_pdf.load_path(str(answer))
     review.answer_status.setCurrentIndex(review.answer_status.findData("definitivo"))
@@ -409,12 +407,13 @@ def test_leitura_da_pagina_e_reutilizada_sem_reusar_fonte_alterada(tmp_path, mon
     from src.importador.pdf_fonte import readable_source_page
     from src.models.provenance_service import source_pdf, begin_source_verification_batch, end_source_verification_batch
     path = _write_text_pdf(tmp_path / "cached-page.pdf", ["Original source text."])
-    original = pdfplumber.page.Page.dedupe_chars
+    from src.importador import pdf_fonte
+    original = pdf_fonte._dedupe_source_page
     calls = []
     def counted(page, *args, **kwargs):
         calls.append(page)
         return original(page, *args, **kwargs)
-    monkeypatch.setattr(pdfplumber.page.Page, "dedupe_chars", counted)
+    monkeypatch.setattr(pdf_fonte, '_dedupe_source_page', counted)
     token = begin_source_verification_batch()
     try:
         with source_pdf(path) as pdf:

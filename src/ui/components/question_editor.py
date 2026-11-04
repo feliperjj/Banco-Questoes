@@ -3,7 +3,7 @@ from copy import deepcopy
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QFormLayout, QHeaderView, QLabel, QLineEdit, QScrollArea,
-    QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QPushButton,
 )
 
 from src.models.importacao_session import validar_questao
@@ -23,11 +23,12 @@ class ValueCombo(QComboBox):
 class QuestionEditor(QWidget):
     changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, import_mode=False):
         super().__init__(parent)
         self.setObjectName("question-editor")
         self._loading = False
         self._base = {}
+        self.import_mode = import_mode
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.aviso_inicio = QLabel("Início em minúscula: confira no arquivo original se o enunciado está completo e se as colunas foram separadas corretamente.")
@@ -38,6 +39,19 @@ class QuestionEditor(QWidget):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("editor-tabs")
         outer.addWidget(self.tabs)
+        from src.ui.components.source_facsimile import SourceFacsimile
+        self.original_page = QWidget()
+        original_layout = QVBoxLayout(self.original_page)
+        self.original_status = QLabel()
+        self.original_status.setWordWrap(True)
+        original_layout.addWidget(self.original_status)
+        self.support_button = QPushButton('Ver texto de apoio')
+        self.support_button.setCheckable(True)
+        original_layout.addWidget(self.support_button)
+        self.original_view = SourceFacsimile()
+        original_layout.addWidget(self.original_view, 1)
+        self.support_button.toggled.connect(self._mostrar_original)
+        self.tabs.addTab(self.original_page, 'Original da questão')
         self.content_form = self._form("Questão")
         self.texto_apoio_input = QTextEdit()
         self.texto_apoio_input.setAcceptRichText(False)
@@ -56,7 +70,12 @@ class QuestionEditor(QWidget):
         self.tipo_combo.addItem("Certo ou errado", "certo_errado")
         self.content_form.addRow("Tipo de questão", self.tipo_combo)
         self.gabarito_input = ValueCombo()
-        self.content_form.addRow("Gabarito", self.gabarito_input)
+        if self.import_mode:
+            answer_bar = QFormLayout()
+            answer_bar.addRow('Resposta correta', self.gabarito_input)
+            outer.insertLayout(1, answer_bar)
+        else:
+            self.content_form.addRow("Gabarito", self.gabarito_input)
         self.alternativas_input = QTableWidget(5, 1)
         self.alternativas_input.setObjectName("alternatives-editor")
         self.alternativas_input.setHorizontalHeaderLabels(["Texto da alternativa · clique para editar"])
@@ -107,6 +126,10 @@ class QuestionEditor(QWidget):
 
     def _changed(self, *args):
         if not self._loading:
+            if getattr(self, '_original_media', {}).get('questao'):
+                pending = self._base.get('pendencias_recorte') or self._original_media.get('pendencias')
+                message = 'Recorte em revisão: confira a questão e o apoio completos no PDF.' if pending else 'Confira a questão e o apoio no original.'
+                self.original_status.setText(message if self.import_mode else f"Gabarito: {self.gabarito_input.currentText()} · {message}")
             self._atualizar_aviso()
             self.changed.emit()
 
@@ -136,6 +159,24 @@ class QuestionEditor(QWidget):
     def load(self, dados):
         self._loading = True
         self._base = deepcopy(dados)
+        self._original_media = dados.get('apresentacao_fonte') or dados.get('previa_original') or {}
+        original = bool(dados.get('original_pdf') or self._original_media)
+        self.tabs.setTabVisible(0, original)
+        simple_import = self.import_mode and original
+        self.tabs.setTabVisible(1, not simple_import)
+        self.tabs.setTabVisible(2, not simple_import)
+        self.tabs.tabBar().setVisible(not simple_import)
+        self.support_button.setChecked(False)
+        self.support_button.setVisible(bool(self._original_media.get('contexto')))
+        self.original_status.setText(f"Gabarito: {dados.get('gabarito') or 'não informado'} · Confira a questão e o apoio no original."
+            if self._original_media.get('questao') else
+            'Recorte original pendente. Confira os limites da questão e do texto de apoio no PDF antes de liberar.')
+        if self._original_media.get('questao') and (dados.get('pendencias_recorte') or self._original_media.get('pendencias')):
+            self.original_status.setText('Recorte em revisão: confira a questão e o apoio completos no PDF.')
+        elif self.import_mode and self._original_media.get('questao'):
+            self.original_status.setText('Confira a questão e o apoio no original.')
+        self._mostrar_original(False)
+        self.tabs.setCurrentIndex(0 if original else 1)
         self.texto_apoio_input.setPlainText(dados.get("texto_apoio") or "")
         self.enunciado_input.setPlainText(dados.get("enunciado") or "")
         self.tipo_combo.setCurrentText(dados.get("tipo") or "multipla_escolha")
@@ -157,6 +198,18 @@ class QuestionEditor(QWidget):
         self._loading = False
 
         self._atualizar_aviso()
+
+    def set_editable(self, editable):
+        """Mantém a consulta das imagens disponível depois de salvar."""
+        for widget in (self.texto_apoio_input, self.enunciado_input, self.tipo_combo,
+                       self.gabarito_input, self.alternativas_input, self.disciplina_input,
+                       self.topico_input, self.banca_input, self.ano_input, self.dificuldade_combo):
+            widget.setEnabled(editable)
+
+    def _mostrar_original(self, support):
+        media = getattr(self, '_original_media', {})
+        self.original_view.set_assets(media.get('contexto' if support else 'questao', []))
+        self.support_button.setText('Voltar à questão' if support else 'Ver texto de apoio')
 
     def data(self, validate=False):
         dados = deepcopy(self._base)

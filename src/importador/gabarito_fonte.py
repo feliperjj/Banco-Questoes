@@ -12,7 +12,7 @@ from typing import Any
 
 import pdfplumber
 
-from .perfis.gabaritos_contexto import FiltroContexto
+from .perfis.gabaritos_contexto import FiltroContexto, _texto_comparavel
 from .pdf_texto import _corrigir_encoding_ocr
 
 _ANSWER = {"A", "B", "C", "D", "E", "X", "CERTO", "ERRADO", "C", "E"}
@@ -176,6 +176,11 @@ def _line_candidates(line, page, method: str, wanted_col: int | None, columns: l
                     answers.append((j, val))
                 elif tokens[j].isdigit():
                     break
+                elif _token(line[j]):
+                    # A question number in prose (for example an address
+                    # containing "Quadra 1 Conjunto A") is not a vertical
+                    # answer row. Only punctuation may separate answer cells.
+                    break
         if not answers:
             continue
         # A marker with punctuation has already consumed its answer above;
@@ -227,6 +232,62 @@ def _horizontal_candidates(lines, page):
         for ni, (vi, val) in zip(nums, vals):
             out.append((int(_token(line[ni])), val, [line[ni], next_line[vi]], "grade_horizontal"))
     return out
+
+
+def _cargo_matrix_candidates(lines, page, context, expected):
+    """Read a cargo row below a vertically split, numbered table header.
+
+    Some official preliminary keys print questions as column headers (01-30)
+    and one row per cargo.  The two digits of each header number may be
+    positioned on separate text lines, so pair their x-aligned glyphs and
+    match the requested cargo row to those same physical columns.
+    """
+    if not context.cargo_normalizado:
+        return []
+
+    header = None
+    for index in range(len(lines) - 1):
+        upper, lower = lines[index], lines[index + 1]
+        upper_digits = [(w, _token(w)) for w in upper if _token(w).isdigit()]
+        lower_digits = [(w, _token(w)) for w in lower if _token(w).isdigit()]
+        if len(upper_digits) < 2 or len(upper_digits) != len(lower_digits):
+            continue
+        columns = []
+        for (tens_word, tens), (units_word, units) in zip(upper_digits, lower_digits):
+            tens_center = (float(tens_word["x0"]) + float(tens_word["x1"])) / 2
+            units_center = (float(units_word["x0"]) + float(units_word["x1"])) / 2
+            if abs(tens_center - units_center) > 3:
+                break
+            number = int(tens) * 10 + int(units)
+            columns.append((number, (tens_center + units_center) / 2,
+                            [tens_word, units_word]))
+        numbers = [number for number, _, _ in columns]
+        if numbers and numbers == list(range(1, len(numbers) + 1)):
+            header = columns
+            break
+    if not header:
+        return []
+
+    for line in lines:
+        label = _texto_comparavel(" ".join(str(word.get("text", "")) for word in line))
+        if context.cargo_normalizado not in label:
+            continue
+        answers = [(word, _answer_word(word)) for word in line]
+        answers = [(word, answer) for word, answer in answers if answer]
+        matched = []
+        for number, centre, number_words in header:
+            if expected and number not in expected:
+                continue
+            candidates = [(word, answer) for word, answer in answers
+                          if abs((float(word["x0"]) + float(word["x1"])) / 2 - centre) <= 5]
+            if len(candidates) != 1:
+                matched = []
+                break
+            answer_word, answer = candidates[0]
+            matched.append((number, answer, [answer_word], "cargo_numbered_matrix"))
+        if matched:
+            return matched
+    return []
 
 
 def extract_answer_evidence(path, *, codigo_prova=None, cargo=None, versao=None, expected_answers=None):
@@ -289,6 +350,7 @@ def extract_answer_evidence(path, *, codigo_prova=None, cargo=None, versao=None,
             except TypeError:
                 words = page.extract_words()
             lines = _word_lines(words)
+            all_lines = lines
             # Reutiliza a seleção explícita de cargo/tipo sobre as próprias
             # linhas físicas. As strings retornadas são as mesmas instâncias,
             # portanto não confunde linhas de respostas iguais de outro cargo.
@@ -310,6 +372,7 @@ def extract_answer_evidence(path, *, codigo_prova=None, cargo=None, versao=None,
             for line in lines:
                 candidates.extend(_line_candidates(line, page, "pair", wanted_col, columns))
             candidates += _horizontal_candidates(lines, page)
+            candidates += _cargo_matrix_candidates(all_lines, page, context, expected)
             # Restrict a selected multiprova to the physical column.  This is
             # deliberately applied after parsing, so two equal answers cannot
             # make the wrong column appear valid.

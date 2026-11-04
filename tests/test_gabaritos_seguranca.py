@@ -57,6 +57,21 @@ def test_bloco_horizontal_com_codigo_completo_ja_filtrado():
     assert ExtratorPadrao('094_pf_cb2_01', '').extrair(['094_PF_CB2_01', 'Item 21 23', 'Gabarito C E']) == {21: 'C', 23: 'E'}
 
 
+def test_contexto_seleciona_cargo_com_codigo_numerico_iades():
+    lines = [
+        '103 - Analista - Marketing', 'Prova Tipo U', '1 2', 'A B',
+        '104 - Analista - Análise de Sistema - Prova 1 - Desenvolvimento de Sistema',
+        'Prova Tipo U', '1 2', 'C E',
+        '105 - Analista - Contabilidade', 'Prova Tipo U', '1 2', 'E C',
+    ]
+    context = FiltroContexto('104', 'Desenvolvimento de Sistema')
+
+    assert context.pagina_relevante('\n'.join(lines))
+    selected = context.linhas_do_cargo(lines)
+    assert selected == lines[4:8]
+    assert ExtratorPadrao('104', '').extrair(selected) == {1: 'C', 2: 'E'}
+
+
 def test_codigo_numerico_nao_seleciona_por_substring():
     linhas = ['Código: 123', '1 2', 'A B', 'Código: 234', '1 2', 'C D']
     assert ExtratorPadrao('234', '').extrair(linhas) == {1: 'C', 2: 'D'}

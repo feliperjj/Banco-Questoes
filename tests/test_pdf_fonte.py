@@ -90,3 +90,25 @@ def test_transpetro_profile_keeps_two_columns_independent(tmp_path):
     assert [q["numero"] for q in out["questions"]] == [1, 2]
     assert all(q["checks"]["anchor_confirmed"] for q in out["questions"])
     assert all(len(q["context_regions"]) == 2 for q in out["questions"])
+
+
+def test_fgv_profile_ignores_superscript_numeric_glyphs(tmp_path):
+    source = tmp_path / "fgv.pdf"
+    source.write_bytes(b"synthetic-fgv")
+    page = _Page([(40, 100, "1"), (40, 120, "Texto longo da questão um."),
+                  (305, 100, "2"), (305, 120, "Texto longo da questão dois."),
+                  (45, 140, "²")])
+    original_extract_words = page.extract_words
+
+    def extract_words(**kwargs):
+        words = original_extract_words(**kwargs)
+        for word in words:
+            word["fontname"] = "Calibri"
+            word["size"] = 8
+        return words
+
+    page.extract_words = extract_words
+    with patch("src.importador.pdf_fonte.pdfplumber.open", return_value=_PDF([page])):
+        out = extract_pdf_source(source, expected_questions=[])
+
+    assert {question["numero"] for question in out["questions"]} == {1, 2}

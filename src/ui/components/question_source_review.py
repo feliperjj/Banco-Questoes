@@ -10,11 +10,11 @@ from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
     QComboBox, QDoubleSpinBox, QPlainTextEdit, QPushButton, QScrollArea,
-    QSpinBox, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QSpinBox, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget, QCheckBox,
 )
 
 from src.db.models import (
-    DocumentoFonte, EvidenciaQuestao, QuestaoVersao,
+    DocumentoFonte, EvidenciaQuestao, QuestaoVersao, Questao,
     RevisaoConteudo, RevisaoGabarito,
 )
 from src.models.provenance_service import (
@@ -42,12 +42,9 @@ class _PdfEvidencePane(QWidget):
         self.crop_timer.setInterval(150)
         self.crop_timer.timeout.connect(self._render_crop)
         layout = QVBoxLayout(self)
-        header = QHBoxLayout()
-        header.addWidget(QLabel(label), 1)
+        self.setToolTip(label)
         self.open_button = QPushButton("Abrir PDF original")
         self.open_button.clicked.connect(self.open_pdf)
-        header.addWidget(self.open_button)
-        layout.addLayout(header)
         self.path_label = QLabel("Nenhum documento selecionado. PDF original obrigatório; DOCX não tem paginação estável nesta versão.")
         self.path_label.setWordWrap(True)
         layout.addWidget(self.path_label)
@@ -57,6 +54,7 @@ class _PdfEvidencePane(QWidget):
         self.page_spin.valueChanged.connect(self._navigate)
         page_row = QHBoxLayout()
         page_row.addWidget(self.page_spin)
+        page_row.addWidget(self.open_button)
         self.zoom_out = QPushButton("−")
         self.zoom_in = QPushButton("+")
         self.zoom_out.clicked.connect(lambda: self._change_zoom(0.85))
@@ -79,7 +77,7 @@ class _PdfEvidencePane(QWidget):
             bounds.addWidget(QLabel(label))
             control = QDoubleSpinBox()
             control.setRange(0, 5000)
-            control.setDecimals(1)
+            control.setDecimals(3)
             control.setSingleStep(10)
             control.setMaximumWidth(92)
             bounds.addWidget(control)
@@ -107,6 +105,7 @@ class _PdfEvidencePane(QWidget):
         self.document.close()
         self.source_id = None
         self.source_path = None
+        self.path_label.show()
         self.crop_view.show_message('Selecione o PDF original para conferir o recorte.')
 
     def _render_crop(self):
@@ -114,9 +113,20 @@ class _PdfEvidencePane(QWidget):
             return
         source, page = self.source_id, self.page_spin.value()
         bounds = tuple(self.bounds[n].value() for n in ('x0', 'y0', 'x1', 'y1'))
+        if not (bounds[0] < bounds[2] and bounds[1] < bounds[3]):
+            self.crop_view.show_message('Ajuste o recorte para incluir uma área da página.')
+            return
         self.crop_view.show_message('Preparando o recorte original…')
         self.crop_task.submit(lambda: render_source_region(source, page, bounds),
-                              self.crop_view.load_image, self.crop_view.show_message)
+                              self.crop_view.load_image, self._crop_failed)
+
+    def _crop_failed(self, error):
+        message = str(error)
+        if 'Traceback' in message:
+            message = message.strip().splitlines()[-1].removeprefix('ValueError: ').strip()
+        if 'Região fora da página' in message:
+            message = 'O recorte ultrapassa a página. Selecione a página novamente ou ajuste os limites em Mais opções.'
+        self.crop_view.show_message(message)
 
     def open_pdf(self):
         path, _ = QFileDialog.getOpenFileName(self, "Selecionar documento-fonte", "", "PDF (*.pdf)")
@@ -136,7 +146,9 @@ class _PdfEvidencePane(QWidget):
             raise ValueError("Não foi possível abrir o PDF selecionado.")
         self.source_id = create_source(path, tipo="pdf")
         self.source_path = str(Path(path).resolve())
-        self.path_label.setText(f"{Path(path).name} · {self.document.pageCount()} páginas · fonte identificada por SHA-256")
+        self.path_label.setText(f"{Path(path).name} · {self.document.pageCount()} páginas")
+        self.open_button.setToolTip(self.path_label.text())
+        self.path_label.hide()
         self.page_spin.setRange(1, max(1, self.document.pageCount()))
         self.page_spin.setValue(1)
         self._set_page_bounds(0)
@@ -200,13 +212,15 @@ class QuestionSourceReviewDialog(QDialog):
         self.setWindowTitle("Conferir questão com a fonte")
         self.resize(960, 640)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
         self.queue_ids = list(dict.fromkeys(question_ids or [question_id]))
         if question_id not in self.queue_ids:
             self.queue_ids.insert(0, question_id)
         queue_row = QHBoxLayout()
         self.queue_selector = QComboBox()
+        numbers = {q.id: q.numero_oficial for q in Questao.select().where(Questao.id.in_(self.queue_ids))}
         for position, ident in enumerate(self.queue_ids, 1):
-            self.queue_selector.addItem(f"{position} de {len(self.queue_ids)} · Questão ID {ident}", ident)
+            self.queue_selector.addItem(f"{position} de {len(self.queue_ids)} · Questão {numbers.get(ident) or 'sem número'}", ident)
         self.queue_selector.setCurrentIndex(self.queue_ids.index(question_id))
         self.queue_previous = QPushButton('‹ Anterior')
         self.queue_next = QPushButton('Próxima pendência ›')
@@ -252,8 +266,8 @@ class QuestionSourceReviewDialog(QDialog):
         self.answer_pdf = _PdfEvidencePane("Gabarito oficial", "documento_gabarito", self.sources)
         self.question_pdf.parent_dialog = self
         self.answer_pdf.parent_dialog = self
-        self.sources.addTab(self.question_pdf, "Questão e contexto")
-        self.sources.addTab(self.answer_pdf, "Gabarito (somente conferência)")
+        self.sources.addTab(self.question_pdf, "Questão e apoio")
+        self.sources.addTab(self.answer_pdf, "Gabarito")
         self.work_tabs = QTabWidget()
         source_page = QWidget()
         source_layout = QVBoxLayout(source_page)
@@ -266,10 +280,16 @@ class QuestionSourceReviewDialog(QDialog):
         self.comparison_text.setMinimumWidth(0)
         self.comparison_text.setPlaceholderText('Conteúdo salvo para comparar com o original')
         comparison.addWidget(self.comparison_text)
+        self.comparison_text.hide()
         comparison.setStretchFactor(0, 3)
         comparison.setStretchFactor(1, 2)
         source_layout.addWidget(comparison)
         self.comparison = comparison
+        self.show_text = QCheckBox('Ver texto extraído para comparação')
+        self.show_text.toggled.connect(self.comparison_text.setVisible)
+        source_layout.addWidget(self.show_text)
+        self.confirmation = QCheckBox('Conferi o conteúdo completo, as alternativas e o apoio no original.')
+        source_layout.addWidget(self.confirmation)
         self.work_tabs.addTab(source_page, "Originais")
 
         self.extracted = QPlainTextEdit()
@@ -282,14 +302,6 @@ class QuestionSourceReviewDialog(QDialog):
         self.extracted.setMinimumHeight(150)
 
         form = QFormLayout()
-        self.reviewer = QPlainTextEdit()
-        self.reviewer.setMaximumHeight(52)
-        self.reviewer.setPlaceholderText("Nome declarado de quem conferiu")
-        self.rationale = QPlainTextEdit()
-        self.rationale.setMaximumHeight(72)
-        self.rationale.setPlaceholderText("Justificativa curta da decisão")
-        form.addRow("Responsável", self.reviewer)
-        form.addRow("Justificativa", self.rationale)
         self.proof_identity = QPlainTextEdit()
         self.proof_identity.setMaximumHeight(48)
         self.proof_identity.setPlaceholderText("Identificação da prova exibida na fonte")
@@ -311,7 +323,14 @@ class QuestionSourceReviewDialog(QDialog):
         form.addRow("Cargo/área", self.scope_cargo)
         form.addRow("Código/tipo", self.scope_code)
         form.addRow("Versão/edição", self.scope_version)
-        form.addRow("Situação do gabarito", self.answer_status)
+        self.answer_status_row = QWidget()
+        status_layout = QHBoxLayout(self.answer_status_row)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.addWidget(QLabel('Situação do gabarito:'))
+        status_layout.addWidget(self.answer_status)
+        status_layout.addStretch()
+        source_layout.addWidget(self.answer_status_row)
+        self.sources.currentChanged.connect(self._simple_source_changed)
         self.content_decision = QComboBox()
         self.content_decision.addItem("Manter pendente", "pendente")
         self.content_decision.addItem("Conferido com evidência", "conferido")
@@ -360,14 +379,24 @@ class QuestionSourceReviewDialog(QDialog):
         close = QPushButton("Fechar")
         self.content_button.clicked.connect(self._review_content)
         self.answer_button.clicked.connect(self._review_answer)
+        advanced_actions = QHBoxLayout()
+        advanced_actions.addWidget(self.content_button)
+        advanced_actions.addWidget(self.answer_button)
+        review_layout.addLayout(advanced_actions)
         self.resolve_alert_button.clicked.connect(self._resolve_alert)
         alert_row = QHBoxLayout()
         alert_row.addWidget(self.alert_code, 1)
         alert_row.addWidget(self.alert_decision)
         alert_row.addWidget(self.resolve_alert_button)
         action_row = QHBoxLayout()
-        action_row.addWidget(self.content_button)
-        action_row.addWidget(self.answer_button)
+        self.details_toggle = QPushButton('Mais opções')
+        self.details_toggle.setCheckable(True)
+        self.details_toggle.clicked.connect(self._toggle_details)
+        action_row.addWidget(self.details_toggle)
+        self.confirm_button = QPushButton('Confirmar conteúdo')
+        self.confirm_button.setObjectName('primary-button')
+        self.confirm_button.clicked.connect(self._confirm_step)
+        action_row.addWidget(self.confirm_button)
         close.clicked.connect(self.accept)
         action_row.addStretch()
         action_row.addWidget(close)
@@ -376,22 +405,85 @@ class QuestionSourceReviewDialog(QDialog):
         alert_row.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.alert_controls)
         layout.addLayout(action_row)
+        self.work_tabs.currentChanged.connect(lambda _: self.confirm_button.setVisible(self.work_tabs.currentIndex() == 0))
         self.queue_selector.currentIndexChanged.connect(self._select_queue_question)
+        self._toggle_details(False)
+        self._simple_source_changed()
         self._load_current_question()
+
+    def _toggle_details(self, expanded):
+        self.work_tabs.setTabVisible(1, expanded)
+        self.work_tabs.tabBar().setVisible(expanded)
+        for pane in (self.question_pdf, self.answer_pdf):
+            pane.view_tabs.tabBar().setVisible(expanded)
+            pane.bounds_toggle.setVisible(expanded)
+        for widget in (self.version_selector, self.version_label, self.pending_selector,
+                       self.guide_button, self.correct_button):
+            widget.setVisible(expanded)
+        self.work_tabs.setCurrentIndex(1 if expanded else 0)
+
+    def _simple_source_changed(self, *_):
+        answer = self.sources.currentIndex() == 1
+        self.confirmation.setChecked(False)
+        self.confirmation.setText('Conferi o número, a resposta e a situação do gabarito selecionada.' if answer else
+                                  'Conferi o conteúdo completo, as alternativas e o apoio no original.')
+        self.answer_status_row.setVisible(answer)
+        self.confirm_button.setText('Confirmar resposta' if answer else 'Confirmar conteúdo')
+
+    def _confirm_step(self):
+        """Registra a página e a confirmação explícita em uma única transação."""
+        if not self.confirmation.isChecked():
+            self.pending_action.setText('Confira o original e marque a confirmação abaixo da imagem para continuar.')
+            return
+        reviewer, rationale = self._ensure_identity_and_rationale(
+            'gabarito' if self.sources.currentIndex() == 1 else 'conteudo')
+        fields = (('Prova', self.proof_identity), ('Cargo', self.scope_cargo),
+                  ('Código ou tipo', self.scope_code), ('Versão', self.scope_version))
+        missing = [(label, field) for label, field in fields if not field.toPlainText().strip()]
+        if missing:
+            self.details_toggle.setChecked(True)
+            self._toggle_details(True)
+            self.pending_action.setText('Complete a identificação que consta no original: ' + ', '.join(label for label, _ in missing) + '.')
+            missing[0][1].setFocus()
+            return
+        try:
+            from src.db.database import db
+            with db.atomic():
+                current = repo.ultima_versao(self.question_id)
+                if not current or current.id != self.version_id:
+                    raise ValueError('A questão mudou. Reabra a revisão da versão atual.')
+                answer = self.sources.currentIndex() == 1
+                pane = self.answer_pdf if answer else self.question_pdf
+                if not answer and current.documento_fonte_id != pane.source_id:
+                    raise ValueError('Selecione o PDF original desta questão. Para trocar a fonte, use as opções da revisão.')
+                eid = pane.add_page_evidence(self.version_id, 'gabarito' if answer else 'conteudo')
+                if answer:
+                    decision = {'definitivo': 'definitivo_confirmado', 'preliminar': 'preliminar',
+                                'anulado': 'anulado', 'conflitante': 'conflitante'}[self.answer_status.currentData()]
+                    content = json.loads(current.conteudo_json)
+                    review_answer(self.version_id, answer=content.get('gabarito'), decision=decision,
+                        reviewer=reviewer, rationale=rationale, evidence_ids=list(dict.fromkeys(self.answer_evidence_ids + [eid])))
+                else:
+                    review_content(self.version_id, decision='conferido', reviewer=reviewer,
+                        rationale=rationale, evidence_ids=list(dict.fromkeys(self.content_evidence_ids + [eid])))
+            self._load_current_question()
+            self.pending_action.setText('Confirmação salva. Confira a próxima etapa indicada acima.')
+        except Exception as error:
+            self.pending_action.setText(f'Não foi possível confirmar: {error}')
 
     def _select_queue_question(self):
         ident = self.queue_selector.currentData()
         if ident is None:
             return
         self.question_id = ident
-        self.rationale.clear()
         self._load_current_question()
 
     def _select_pending(self):
         item = self.pending_selector.currentData()
         guidance = {
-            'conteudo_nao_conferido': 'Compare o enunciado, o contexto e as alternativas com o original. Registre a decisão em Conteúdo e decisões.',
-            'gabarito_nao_confirmado': 'Abra o gabarito definitivo, confira o número e a resposta e registre a decisão em Conteúdo e decisões.',
+            'conteudo_nao_conferido': 'Confira o conteúdo completo no PDF, marque a confirmação abaixo da imagem e clique em Confirmar conteúdo.',
+            'gabarito_nao_confirmado': 'Na aba Gabarito, confira o número e a resposta, selecione a situação do documento e confirme a resposta.',
+            'recorte_original_pendente': 'O recorte da questão ou do apoio está incompleto. Confirme os limites no PDF e refaça a importação corrigida; confirmar o conteúdo não resolve esse recorte.',
             'numeracao_ausente': 'Localize o número impresso no original e use Corrigir somente este campo para registrá-lo.',
         }
         self.pending_action.setText(
@@ -479,6 +571,8 @@ class QuestionSourceReviewDialog(QDialog):
         self.content_button.setEnabled(editable)
         self.answer_button.setEnabled(editable)
         self.correct_button.setEnabled(editable)
+        self.confirm_button.setEnabled(editable)
+        self.confirmation.setChecked(False)
         self.version_label.setText(
             f"Questão ID {self.question_id} · versão {version.numero_versao} · "
             f"conteúdo: {version.revisao_conteudo} · gabarito: {version.revisao_gabarito}"
@@ -511,7 +605,8 @@ class QuestionSourceReviewDialog(QDialog):
         self.content_decision.setCurrentIndex(0)
         self.answer_decision.setCurrentIndex(0)
         self.answer_status.setCurrentIndex(0)
-        self._load_scope({})
+        parameters = json.loads(version.execucao_extracao.parametros_json or '{}') if version.execucao_extracao_id else {}
+        self._load_scope(parameters.get('associacao_escopo') or parameters.get('escopo_solicitado') or {})
         if content_review:
             content_index = self.content_decision.findData(content_review.decisao)
             if content_index >= 0:
@@ -547,6 +642,21 @@ class QuestionSourceReviewDialog(QDialog):
                     self.question_pdf.load_path(source.localizacao)
                 except ValueError as error:
                     self.question_pdf.path_label.setText(str(error))
+        if self.answer_pdf.source_id is None and parameters.get('fonte_gabarito'):
+            from src.models.provenance_service import _hash_file
+            path = Path(parameters['fonte_gabarito'])
+            try:
+                if path.is_file() and _hash_file(path) == parameters.get('hash_fonte_gabarito'):
+                    self.answer_pdf.load_path(str(path))
+            except (ValueError, OSError) as error:
+                self.answer_pdf.path_label.setText(str(error))
+        if not self.content_evidence_ids and self.question_pdf.source_id:
+            original = parameters.get('apresentacao_original', {}).get('questoes', {}).get(str(questao.get('numero_oficial')), {})
+            regions = original.get('regioes', [])
+            if regions:
+                self.question_pdf.page_spin.setValue(regions[0]['page'])
+                for key, value in zip(('x0', 'y0', 'x1', 'y1'), regions[0]['bbox']):
+                    self.question_pdf.bounds[key].setValue(value)
         self._focus_pending()
 
     def _refresh_assessment(self, version_id: int):
@@ -611,12 +721,16 @@ class QuestionSourceReviewDialog(QDialog):
             scope["situacao_gabarito"] = self.answer_status.currentData()
         return scope
 
-    def _ensure_identity_and_rationale(self):
-        reviewer = self.reviewer.toPlainText().strip()
-        rationale = self.rationale.toPlainText().strip()
-        if not reviewer or not rationale:
-            raise ValueError("Informe a pessoa responsável e a justificativa; decisões não podem ser presumidas.")
-        return reviewer, rationale
+    def _ensure_identity_and_rationale(self, part='conteudo', decision=None):
+        """Descreve a ação explícita, sem exigir identificação pessoal."""
+        if part == 'gabarito':
+            state = decision or self.answer_status.currentData()
+            rationale = f'Resposta revisada manualmente no PDF original; situação registrada: {state}.'
+        elif part == 'alerta':
+            rationale = f'Alerta {self.alert_code.currentData()} revisado manualmente; decisão: {self.alert_decision.currentData()}.'
+        else:
+            rationale = f'Conteúdo revisado manualmente com o PDF original; decisão: {decision or "conferido"}.'
+        return 'Usuário local', rationale
 
     def _record_content_evidence(self):
         try:
@@ -653,7 +767,7 @@ class QuestionSourceReviewDialog(QDialog):
 
     def _review_content(self):
         try:
-            reviewer, rationale = self._ensure_identity_and_rationale()
+            reviewer, rationale = self._ensure_identity_and_rationale('conteudo', self.content_decision.currentData())
             review_content(
                 self.version_id,
                 decision=self.content_decision.currentData(),
@@ -668,7 +782,7 @@ class QuestionSourceReviewDialog(QDialog):
 
     def _review_answer(self):
         try:
-            reviewer, rationale = self._ensure_identity_and_rationale()
+            reviewer, rationale = self._ensure_identity_and_rationale('gabarito', self.answer_decision.currentData())
             version = QuestaoVersao.get_by_id(self.version_id)
             questao = json.loads(version.conteudo_json)
             decision = self.answer_decision.currentData()
@@ -690,7 +804,7 @@ class QuestionSourceReviewDialog(QDialog):
 
     def _resolve_alert(self):
         try:
-            reviewer, rationale = self._ensure_identity_and_rationale()
+            reviewer, rationale = self._ensure_identity_and_rationale('alerta')
             code = self.alert_code.currentData()
             if not code:
                 raise ValueError("Não há alerta ativo para resolver nesta versão.")

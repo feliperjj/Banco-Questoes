@@ -120,7 +120,7 @@ class ImportedExamPreviewDialog(QDialog):
             self.official_number.clear()
             return
         question = self.questoes[index]
-        presentation = question.get("apresentacao_fonte")
+        presentation = question.get("apresentacao_fonte") or question.get('previa_original')
         original = bool(presentation and presentation.get("questao"))
         self.content.setVisible(not original)
         self.original_tabs.setVisible(original)
@@ -129,13 +129,17 @@ class ImportedExamPreviewDialog(QDialog):
             self.original_context.set_assets(presentation.get("contexto", []))
             self.original_tabs.setTabVisible(1, bool(presentation.get("contexto")))
             self.original_tabs.setCurrentIndex(0)
-            status = "Verificação automática contra o documento original" if presentation.get("verificacao") == "automatica" else "Conteúdo reparado; liberação ainda pendente"
+            status = "Original verificado automaticamente" if presentation.get("verificacao") == "automatica" else "Recorte original preservado"
             if presentation.get("contexto_caderno_completo"):
                 self.original_tabs.setTabText(1, "Caderno completo (contexto)")
                 status += " · Contexto preservado no caderno completo"
             else:
                 self.original_tabs.setTabText(1, "Texto de apoio original")
             self.notice.setText(status + f" · Gabarito salvo: {question.get('gabarito') or 'não cadastrado'}")
+            if presentation.get('pendencias'):
+                self.notice.setText('Recorte em revisão: a questão ou o apoio pode estar incompleto. '
+                                    'Abra a conferência para consultar o PDF completo. '
+                                    f"Gabarito salvo: {question.get('gabarito') or 'não cadastrado'}")
         else:
             self.notice.setText("Consulta das questões. As respostas só serão registradas ao iniciar uma prova."
                                 if self.prova.get("pronta") else
@@ -147,6 +151,9 @@ class ImportedExamPreviewDialog(QDialog):
             f"Número oficial: {number}" if number is not None
             else "Número oficial ainda não identificado"
         )
+        if original:
+            self.content.clear()
+            return
         parts = []
         for field, title in (("instrucoes_prova", "Instruções"), ("texto_apoio", "Texto de apoio")):
             if question.get(field):
@@ -184,4 +191,17 @@ class ImportedExamPreviewDialog(QDialog):
     def review_question(self):
         if self.questoes:
             question = self.questoes[self.position.value() - 1]
-            QuestionSourceReviewDialog(question["id"], self).exec()
+            QuestionSourceReviewDialog(question["id"], self,
+                question_ids=[item['id'] for item in self.questoes]).exec()
+            if self.prova.get('id'):
+                from src.models import questoes_repo as repo
+                proofs = repo.listar_provas_cadastradas(self.prova['id'])
+                if proofs:
+                    self.prova.update(proofs[0])
+                self.questoes = repo.consultar_questoes_importadas(self.prova['id'])
+                count = int(self.prova.get('qtd_avaliaveis') or 0)
+                total = len(self.questoes)
+                self._partial_notice = f'{count} de {total} questões prontas. ' if count < total else ''
+                self.start.setEnabled(count > 0)
+                self.start.setText(f'Resolver {count} verificadas' if count < total else 'Fazer prova')
+                self.show_question()

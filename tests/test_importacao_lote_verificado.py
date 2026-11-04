@@ -25,7 +25,7 @@ def restore_default_test_database():
     init_db(str(DB_PATH))
 
 
-def _write_text_pdf(path: Path, lines: list[str], *, graphics=b"") -> Path:
+def _write_text_pdf(path: Path, lines: list[str], *, graphics=b"", page_size=(612, 792)) -> Path:
     stream = bytearray(b"BT /F1 10 Tf 50 740 Td ")
     for index, line in enumerate(lines):
         if index:
@@ -36,7 +36,7 @@ def _write_text_pdf(path: Path, lines: list[str], *, graphics=b"") -> Path:
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_size[0]} {page_size[1]}] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".encode('ascii'),
         b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n" + stream + b"\nendstream",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
@@ -282,6 +282,10 @@ def test_ui_saves_pair_then_original_and_random_attempts(tmp_path):
         loop.exec()
 
     assert page.session.salvas
+    assert not page.saved_summary.isHidden()
+    assert page.splitter.isHidden()
+    assert 'Prova salva: 1 questão.' in page.saved_summary_text.text()
+    assert page.btn_abrir_prova.text() == 'Abrir prova'
     question_id = next(iter(page.session.salvas.values()))
     version = repo.ultima_versao(question_id)
     assert version_is_eligible(version)
@@ -618,8 +622,6 @@ def test_ui_revisao_humana_aplica_decisao_com_evidencias_reais(tmp_path, monkeyp
     review.scope_cargo.setPlainText("ANALISTA DE SISTEMAS")
     review.scope_code.setPlainText("A123")
     review.scope_version.setPlainText("Tipo I")
-    review.reviewer.setPlainText("Revisora de teste")
-    review.rationale.setPlainText("Conferi conteudo e resposta na fonte original.")
     review._record_content_evidence()
     review.answer_pdf.load_path(str(answer))
     status = "definitivo" if decision == "definitivo_confirmado" else "conflitante"
@@ -632,7 +634,10 @@ def test_ui_revisao_humana_aplica_decisao_com_evidencias_reais(tmp_path, monkeyp
     assert not warnings, warnings
     assessment = assess_version(review.version_id)
     if decision == "definitivo_confirmado":
-        assert version_is_eligible(QuestaoVersao.get_by_id(review.version_id)), assessment
+        # A confirmação humana do texto e da resposta não corrige um recorte
+        # cuja âncora foi invalidada pela edição acima.
+        assert not version_is_eligible(QuestaoVersao.get_by_id(review.version_id)), assessment
+        assert any(item['codigo'] == 'recorte_original_pendente' for item in assessment['pendencias'])
     else:
         assert not assessment["liberada"]
         assert any(item["codigo"] == "gabarito_conflitante" for item in assessment["pendencias"])

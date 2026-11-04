@@ -9,6 +9,7 @@ import shutil
 from functools import lru_cache
 from functools import wraps
 from contextvars import ContextVar
+from copy import deepcopy
 
 from src.config import IMAGE_DIR, ROOT_DIR
 from src.importador.catalogo import carregar_catalogo, normalizar_chave
@@ -51,9 +52,30 @@ def _check_cancelled(cancel_event):
         raise ImportacaoCancelada("Importação cancelada com segurança.")
 
 
+@lru_cache(maxsize=4)
 @rendering_batch
+def _cached_geometry(path, digest, candidates, asset_dir):
+    result = extract_pdf_source(path, expected_questions=json.loads(candidates), asset_dir=Path(asset_dir))
+    if _hash(Path(path)) != digest:
+        raise ValueError('O PDF mudou durante a leitura. Reabra o arquivo para importar.')
+    return result
+
+
 def _extract_geometry(path, questions, asset_dir):
-    return extract_pdf_source(path, expected_questions=questions, asset_dir=asset_dir)
+    path = Path(path).resolve()
+    digest = _hash(path)
+    fields = ('numero', 'enunciado', 'texto', 'text', 'texto_apoio', 'contexto', 'texto_base', 'tipo', 'alternativas')
+    candidates = json.dumps([{key: q[key] for key in fields if key in q} for q in questions], sort_keys=True)
+    args = (str(path), digest, candidates, str(Path(asset_dir).resolve()))
+    result = _cached_geometry(*args)
+    assets = [asset for q in result.get('questions', [])
+              for key in ('assets', 'context_assets') for asset in q.get(key, [])]
+    if any(not Path(a['path']).is_file() or _hash(Path(a['path'])) != a['sha256'] for a in assets):
+        _cached_geometry.cache_clear()
+        result = _cached_geometry(*args)
+    if _hash(path) != digest:
+        raise ValueError('O PDF mudou durante a leitura. Reabra o arquivo para importar.')
+    return deepcopy(result)
 
 
 def _hash(path: Path) -> str:
@@ -416,9 +438,10 @@ def salvar_lote_verificado(questoes: list[dict], *, caminho_caderno: str,
     # caso, sem confundir esse identificador com a identidade documental.
     destination_key = _hash(book) if book.is_file() else sha256(str(book).encode("utf-8")).hexdigest()
     destination = IMAGE_DIR / "importacao-v1" / destination_key[:16]
-    if pdf_pair:
-        geometry = _extract_geometry(book, questoes, destination / "staging")
+    if book.suffix.lower() == '.pdf' and book.is_file():
+        geometry = _extract_geometry(book, questoes, IMAGE_DIR / 'previa-importacao' / destination_key[:16])
         _check_cancelled(cancel_event)
+    if pdf_pair:
         answer_evidence = extract_answer_evidence(answer, codigo_prova=codigo_gabarito or None,
             cargo=cargo_gabarito or None, versao=versao_gabarito or None, expected_answers={q["numero"]: None for q in questoes
                 if isinstance(q.get("numero"), int)})
@@ -453,7 +476,7 @@ def salvar_lote_verificado(questoes: list[dict], *, caminho_caderno: str,
                 # uma fronteira ambígua não pode substituir esse recurso.
                 item["imagem_path"] = item.get("imagem_path") or saved[0]["path"]
             if source_item and source_item.get("context_assets"):
-                saved_context = _copy_assets(source_item["context_assets"], destination, f"q{number}-ctx")
+                saved_context = _copy_assets(source_item["context_assets"], destination, "apoio")
                 assets_by_number.setdefault(number, {"questao": [], "contexto": []})["contexto"] = saved_context
                 if not question.get('imagem_path') and assets_by_number[number]['questao']:
                     item['imagem_path'] = _combined_preview(saved_context,
@@ -486,6 +509,12 @@ def salvar_lote_verificado(questoes: list[dict], *, caminho_caderno: str,
         "perfil_caderno": perfil_caderno,
         "perfis_gabarito_por_numero": sorted({item.get("metodo", "") for item in responses.values()}),
     }
+    if geometry is not None:
+        from .apresentacao_original import preparar_apresentacoes
+        metadata['parameters']['apresentacao_original'] = {
+            'sha256': destination_key,
+            'questoes': preparar_apresentacoes(geometry, questoes, assets_by_number),
+        }
 
     result = {"ids": [], "certificadas": 0, "pendentes": [], "geometria_issues": (geometry or {}).get("issues", [])}
     full_new_pair = bool(prova and len(prova.get("lote_indices", [])) == len(questoes)
@@ -642,7 +671,8 @@ def salvar_lote_verificado(questoes: list[dict], *, caminho_caderno: str,
 
                 region = answer_item["region"]
                 page_size, answer_rotation = _metadata(answer, region["page"])
-                answer_scope = {**scope, "situacao_gabarito": answer_status}
+                answer_scope = {**scope, "situacao_gabarito": answer_status,
+                                "metodo_evidencia_gabarito": answer_item.get('metodo', '')}
                 answer_id = add_evidence(version.id, answer_source_id, part="gabarito",
                     page=region["page"], bounds=tuple(region["bbox"]),
                     coordinate_system="pdf-point; origem superior esquerda", page_size=page_size,

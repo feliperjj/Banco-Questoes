@@ -82,7 +82,9 @@ def test_salvar_individual_e_lote_nao_duplica(app):
     page.salvar_questao()
     aguardar_salvamento(page)
     assert len(page.session.pendentes) == 1
-    assert not page.editor.isEnabled()
+    assert not page.editor.gabarito_input.isEnabled()
+    assert not page.editor.enunciado_input.isEnabled()
+    assert page.editor.original_view.isEnabled()
     assert page.steps.currentIndex() == 2
     page.salvar_todas()
     aguardar_salvamento(page)

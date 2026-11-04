@@ -32,6 +32,20 @@ def _padrao_frase(texto: str) -> str:
     return r"\s+".join(re.escape(parte) for parte in texto.split())
 
 
+def _numero_impresso(texto: str) -> int | None:
+    """Converte apenas marcadores numéricos ASCII encontrados no PDF.
+
+    ``str.isdigit`` também aceita algarismos sobrescritos, como ``²``, que
+    não podem ser convertidos por ``int`` e não são números de questão.
+    """
+    if not re.fullmatch(r"[0-9]+", texto or ""):
+        return None
+    try:
+        return int(texto)
+    except ValueError:
+        return None
+
+
 def _ancora_pagina(pdf, questao: dict):
     palavras = questao.get("enunciado", "").split()[:9]
     if len(palavras) >= 3:
@@ -81,10 +95,11 @@ def _limites_horizontais(pagina, ancora: dict, duas_colunas_pdf: bool = False) -
     marcadores = []
     for palavra in pagina.extract_words():
         texto = palavra["text"].strip().rstrip(".)")
-        if not texto.isdigit() or not 1 <= int(texto) <= 200:
+        numero = _numero_impresso(texto)
+        if numero is None or not 1 <= numero <= 200:
             continue
         if meio - 28 <= palavra["x0"] <= meio + 100:
-            marcadores.append((int(texto), palavra["x0"]))
+            marcadores.append((numero, palavra["x0"]))
     tem_coluna_direita = any(
         numero + 1 == seguinte and abs(x - proximo_x) <= 22
         for numero, x in marcadores
@@ -123,10 +138,11 @@ def _pdf_tem_duas_colunas(pdf) -> bool:
         marcadores = []
         for palavra in pagina.extract_words():
             texto = palavra["text"].strip().rstrip(".)")
-            if not texto.isdigit() or not 1 <= int(texto) <= 200:
+            numero = _numero_impresso(texto)
+            if numero is None or not 1 <= numero <= 200:
                 continue
             if pagina.width * 0.48 < palavra["x0"] < pagina.width * 0.68:
-                marcadores.append((int(texto), palavra["x0"]))
+                marcadores.append((numero, palavra["x0"]))
         if any(
             numero + 1 == seguinte and abs(x - proximo_x) <= 22
             for numero, x in marcadores

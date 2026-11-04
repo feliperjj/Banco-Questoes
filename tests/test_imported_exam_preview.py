@@ -10,6 +10,31 @@ from src.ui.components.imported_exam_preview import ImportedExamPreviewDialog
 from src.ui.pages.provas_importadas import ProvasImportadasPage
 
 
+def test_original_em_revisao_nao_repete_enunciado_ou_alternativas(tmp_path):
+    path = tmp_path / 'original.png'
+    image = QImage(100, 80, QImage.Format_RGB32)
+    image.fill(Qt.white)
+    image.save(str(path))
+    question = {'id': 1, 'numero_oficial': 1, 'tipo': 'multipla_escolha',
+                'enunciado': 'Enunciado extraído que não deve repetir.', 'imagem_path': str(path),
+                'alternativas': [{'letra': 'A', 'texto': 'Alternativa que já está na imagem.'}],
+                'gabarito': 'A', 'previa_original': {'questao': [{'path': str(path)}],
+                    'contexto': [{'path': str(path)}], 'pendencias': ['alternativas_incompletas']}}
+    diagram = dict(question, id=2, previa_original=None)
+    dialog = ImportedExamPreviewDialog({'nome': 'Teste', 'pronta': False}, [question, diagram])
+    assert dialog.content.isHidden()
+    assert dialog.content.toPlainText() == ''
+    assert len(dialog.original_question.images) == 1
+    assert 'Recorte em revisão' in dialog.notice.text()
+    assert not dialog.start.isEnabled()
+    dialog.next.click()
+    assert not dialog.content.isHidden()
+    assert 'Alternativa que já está na imagem.' in dialog.content.toPlainText()
+    dialog.previous.click()
+    assert dialog.content.toPlainText() == ''
+    dialog.close()
+
+
 def test_gabarito_salvo_pendente_nao_aparece_como_sem_gabarito(tmp_path):
     init_db(str(tmp_path / "answers.db"))
     source_id = repo.criar_prova_cadastrada("Com resposta, ainda não revisada", [

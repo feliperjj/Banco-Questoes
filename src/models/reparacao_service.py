@@ -28,40 +28,99 @@ def _sha(path):
 def _normal(text):
     import unicodedata
     text = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", text or "")
-    return re.sub(r"\s+", " ", re.sub(r"[^\w]+", " ", unicodedata.normalize("NFKC", text).casefold())).strip()
+    value = re.sub(r"\s+", " ", re.sub(r"[^\w]+", " ", unicodedata.normalize("NFKC", text).casefold())).strip()
+    letters = re.sub(r"[^a-z]", "", value)
+    repeated = sum(len(match.group(0)) - 1 for match in re.finditer(r"([a-z])\1+", value))
+    # Some PDFs expose both a visible glyph and an overprinted OCR glyph.
+    # Collapse doubled letters only when repetition is dense across the whole
+    # text; ordinary Portuguese double letters remain intact.
+    if letters and repeated / len(letters) >= 0.35:
+        value = re.sub(r"([a-z])\1+", r"\1", value)
+    return value
+
+
+def _trim_following_question(text, number):
+    """Drop a neighbouring question accidentally joined to this text block."""
+    if number is None:
+        return text or ""
+    pattern = re.compile(r"(?mi)^\s*(?:QUEST(?:ÃO|AO)\s*)?0*(\d{1,3})\s*[.)\-:]\s+")
+    for match in pattern.finditer(text or ""):
+        if match.start() and int(match.group(1)) != int(number):
+            return (text or "")[:match.start()].rstrip()
+    return text or ""
 
 
 def _content_digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _ordered_complete_options(options, expected_letters):
+    """Normalize parser order only when every expected labeled option exists once."""
+    expected = list(expected_letters or [])
+    values = list(options or [])
+    by_letter = {}
+    for option in values:
+        letter = str(option.get("letra") or "").upper()
+        text = str(option.get("texto") or "").strip()
+        if letter in by_letter or not text:
+            return None
+        by_letter[letter] = {"letra": letter, "texto": text}
+    if expected not in [list("ABCD"), list("ABCDE")] or set(by_letter) != set(expected):
+        return None
+    return [by_letter[letter] for letter in expected]
+
+
+def _same_fields(current, expected):
+    """Compare question fields, treating alternatives as a labeled set."""
+    def canonical(key, value):
+        if key == "alternativas":
+            return tuple(sorted((str(item.get("letra") or "").upper(), str(item.get("texto") or ""))
+                                for item in (value or [])))
+        return value
+
+    return all(canonical(key, current.get(key)) == canonical(key, value)
+               for key, value in expected.items())
+
+
 def _legacy_match(source, old_questions):
     """Identidade por conteúdo único; posição e ID não escolhem correspondência."""
-    body = _normal(source["enunciado"])
-    raw_body = _normal(source.get("enunciado_original") or source["enunciado"])
+    number = source.get("numero")
+    body = _normal(_trim_following_question(source["enunciado"], number))
+    raw_body = _normal(_trim_following_question(source.get("enunciado_original") or source["enunciado"], number))
+    source_words = body.split()
+    source_anchor = " ".join(source_words[:min(14, len(source_words))])
     found = []
     for old in old_questions:
         text = _normal(old["enunciado"])
         words = text.split()
-        anchors = [" ".join(words[:min(14, len(words))])]
+        anchors = [" ".join(words[:length]) for length in
+                   sorted({min(length, len(words)) for length in (14, 10, 6, 4)}, reverse=True)]
         if len(words) > 18:
             anchors.append(" ".join(words[-12:]))
         matches = sum(len(anchor) >= 20 and (anchor in body or anchor in raw_body) for anchor in anchors)
         if matches:
             option_anchors = [_normal(option["texto"]) for option in old.get("alternativas", [])]
             option_matches = sum(len(anchor) >= 12 and (anchor in body or anchor in raw_body) for anchor in option_anchors)
-            found.append((matches + option_matches * 3, old))
+            found.append((matches + option_matches * 3, old, text.find(source_anchor) if len(source_anchor) >= 20 else -1))
     if not found:
         return None, "identidade_sem_ancora"
-    maximum = max(score for score, _ in found)
-    best = [old for score, old in found if score == maximum]
+    maximum = max(score for score, _, _ in found)
+    best = [(old, position) for score, old, position in found if score == maximum]
     if len(best) != 1:
+        numbered = [old for old, _ in best if old.get("numero_oficial") == number]
+        if len(numbered) == 1:
+            return numbered[0], None
+        positions = [position for _, position in best]
+        earliest = min(positions)
+        leading = [old for old, position in best if position == earliest]
+        if earliest == 0 and len(leading) == 1:
+            return leading[0], None
         return None, "identidade_ambigua"
-    return best[0], None
+    return best[0][0], None
 
 
 def _structured(question):
-    raw = question["enunciado"].strip()
+    raw = _trim_following_question(question["enunciado"].strip(), question.get("numero"))
     marker = (question.get("regions") or [{}])[0].get("marker_text")
     if marker:
         offset = raw.splitlines()[0].find(marker)
@@ -131,6 +190,9 @@ def prepare_repair(*, db_path=DB_PATH, output_dir=None, proof_ids=None):
         binding = catalogue.get(key)
         print(f"Extraindo fonte da prova {proof['id']}: {source.name}", flush=True)
         candidates = parsear_questoes(extrair_texto(str(source)), str(source))
+        parsed_by_number = {}
+        for candidate in candidates:
+            parsed_by_number.setdefault(candidate.get("numero"), []).append(candidate)
         geometry = extract_pdf_source(source, expected_questions=candidates, asset_dir=directory / "assets" / _sha(source)[:16])
         source_metadata = {}
         if "transpetro" in source.name.casefold():
@@ -171,6 +233,7 @@ def prepare_repair(*, db_path=DB_PATH, output_dir=None, proof_ids=None):
                 preliminary_allowed = preliminary_allowed_for_study(key, geometry["source_sha256"], answer_digest)
         before_count = len(report["propostas"])
         used_ids = set()
+        context_page_assets = {}
         for source_question in geometry["questions"]:
             number = source_question["numero"]
             issues = list(source_question.get("issues") or [])
@@ -183,6 +246,71 @@ def prepare_repair(*, db_path=DB_PATH, output_dir=None, proof_ids=None):
                 used_ids.add(old["id"])
             proposed = _structured(source_question)
             proposed.update(source_metadata)
+            parsed_matches = parsed_by_number.get(number, [])
+            exact_parsed_matches = []
+            if old and not error:
+                for parsed_candidate in parsed_matches:
+                    parsed_old, parsed_error = _legacy_match(parsed_candidate, proof["questoes"])
+                    if parsed_old and not parsed_error and parsed_old["id"] == old["id"]:
+                        exact_parsed_matches.append(parsed_candidate)
+            if old and not error and len(exact_parsed_matches) == 1:
+                parsed_candidate = exact_parsed_matches[0]
+                old_letters = [a["letra"] for a in old["alternativas"]]
+                ordered_options = _ordered_complete_options(parsed_candidate.get("alternativas"), old_letters)
+                if (parsed_candidate.get("tipo") == old["tipo"] == "multipla_escolha"
+                        and ordered_options
+                        and [a["letra"] for a in proposed["alternativas"]] != old_letters):
+                    # The physical parser supplies the page/column evidence;
+                    # the text parser can restore alternatives cut at a column
+                    # or page boundary only when both independently identify
+                    # the same legacy question and all labeled options agree.
+                    proposed["tipo"] = "multipla_escolha"
+                    proposed["alternativas"] = ordered_options
+            context_complete = bool(source_question.get("contexto_caderno_completo"))
+            if (old and not error and len(exact_parsed_matches) == 1
+                    and len(_normal(old.get("texto_apoio"))) >= 12
+                    and not proposed.get("texto_apoio")):
+                parsed_support = str(exact_parsed_matches[0].get("texto_apoio") or "").strip()
+                if parsed_support and _normal(parsed_support) == _normal(old.get("texto_apoio")):
+                    page_number = (source_question.get("regions") or [{}])[0].get("page")
+                    if isinstance(page_number, int) and page_number > 0:
+                        asset = context_page_assets.get(page_number)
+                        if asset is None:
+                            import pdfplumber
+                            asset_path = directory / "assets" / _sha(source)[:16] / f"context-page-{page_number}-pdfium.png"
+                            asset_path.parent.mkdir(parents=True, exist_ok=True)
+                            if not asset_path.is_file():
+                                with pdfplumber.open(source) as document:
+                                    page = document.pages[page_number - 1]
+                                    width, height = page.width, page.height
+                                from src.importador.pdf_render import render_region
+                                render_region(source, page_number, (0, 0, width, height), scale=2.0, output=asset_path)
+                            asset = {"path": str(asset_path.resolve()), "sha256": _sha(asset_path),
+                                     "scale": 2.0, "region_index": 0}
+                            context_page_assets[page_number] = asset
+                        proposed["texto_apoio"] = parsed_support
+                        source_question["context_assets"] = list(source_question.get("context_assets") or [])
+                        source_question["context_regions"] = list(source_question.get("context_regions") or [])
+                        if not any(region.get("page") == page_number for region in source_question["context_regions"]):
+                            with pdfplumber.open(source) as document:
+                                page = document.pages[page_number - 1]
+                                width, height = page.width, page.height
+                                rotation = page.rotation or 0
+                            source_question["context_regions"].append({"page": page_number, "bbox": [0, 0, width, height],
+                                "width": width, "height": height, "rotation": rotation})
+                        source_question["context_assets"].append(asset)
+                        issues = [issue for issue in issues if issue != "contexto_necessario_nao_encontrado"]
+                        context_complete = True
+            if (old and not error and len(exact_parsed_matches) == 1
+                    and proposed["tipo"] == old["tipo"] == "multipla_escolha"
+                    and [option["letra"] for option in proposed["alternativas"]]
+                    == [option["letra"] for option in old["alternativas"]]
+                    and [option["letra"] for option in proposed["alternativas"]]
+                    in [list("ABCD"), list("ABCDE")]):
+                # The geometry extractor can leave a stale incompleteness issue
+                # after the independent text parser confirms the same unique
+                # question and the same complete alternative set.
+                issues = [issue for issue in issues if issue != "alternativas_incompletas"]
             if not proposed["enunciado"] or not source_question.get("assets"):
                 issues.append("conteudo_ou_facsimile_incompleto")
             letters = [option["letra"] for option in proposed["alternativas"]]
@@ -227,6 +355,7 @@ def prepare_repair(*, db_path=DB_PATH, output_dir=None, proof_ids=None):
                 "gabarito_fonte": str(answer_path.resolve()) if answer_path else None,
                 "gabarito_sha256": answer_digest,
                 "catalogo_chave": key, "escopo": scope, "geometria": source_question,
+                "contexto_caderno_completo": context_complete,
                 "evidencia_gabarito": evidence, "liberacao_pendencias": release_issues})
         missing = [q["id"] for q in proof["questoes"] if q["id"] not in used_ids]
         report["pendencias"].extend({"prova_id": proof["id"], "questao_id": qid, "motivo": "marcador_ou_ancora_nao_confirmado"} for qid in missing)
@@ -311,7 +440,7 @@ def apply_repair(proposal_path, *, db_path=DB_PATH):
                 if safety:
                     result["pendencias"].append({"questao_id": qid, "motivos": safety})
                     continue
-                same = current and all(current.get(key) == value for key, value in before.items())
+                same = current and _same_fields(current, before)
                 latest = QuestaoVersao.select().where(QuestaoVersao.questao == qid).order_by(QuestaoVersao.numero_versao.desc()).first()
                 if latest:
                     human_content = RevisaoConteudo.select().where((RevisaoConteudo.questao_versao == latest.id) &
@@ -320,8 +449,8 @@ def apply_repair(proposal_path, *, db_path=DB_PATH):
                         (RevisaoGabarito.decisao != "pendente")).order_by(RevisaoGabarito.id.desc()).first()
                     rejected = ((human_content and human_content.decisao == "rejeitado") or
                                 (human_answer and human_answer.decisao in {"conflitante", "anulado"}))
-                    unchanged_content = all(current.get(key) == proposed.get(key) for key in
-                        ("numero_oficial", "enunciado", "texto_apoio", "tipo", "alternativas", "gabarito"))
+                    unchanged_content = _same_fields(current, {key: proposed.get(key) for key in
+                        ("numero_oficial", "enunciado", "texto_apoio", "tipo", "alternativas", "gabarito")})
                     if rejected and unchanged_content:
                         result["pendencias"].append({"questao_id": qid, "motivos": ["rejeicao_humana_do_mesmo_conteudo"]})
                         continue
@@ -333,7 +462,7 @@ def apply_repair(proposal_path, *, db_path=DB_PATH):
                 extraction = (ExecucaoExtracao.get_or_none(ExecucaoExtracao.id == latest.execucao_extracao_id)
                               if latest and latest.execucao_extracao_id else None)
                 applied = bool(current and extraction and extraction.extrator == "reparacao_documental"
-                               and all(current.get(key) == value for key, value in proposal["proposta"].items()))
+                               and _same_fields(current, proposal["proposta"]))
                 parameters = json.loads(extraction.parametros_json) if applied else {}
                 applied = applied and parameters.get("fonte_sha256") == proposal["fonte_sha256"]
                 if applied:
@@ -355,7 +484,7 @@ def apply_repair(proposal_path, *, db_path=DB_PATH):
                     # protegidas pela comparação do snapshot.
                     prior_parameters = json.loads(extraction.parametros_json) if extraction else {}
                     prior_fields = prior_parameters.get("campos_reparados") or {}
-                    intact_repair = bool(prior_fields and all(current.get(k) == v for k, v in prior_fields.items())
+                    intact_repair = bool(prior_fields and _same_fields(current, prior_fields)
                                          and prior_parameters.get("fonte_sha256") == proposal["fonte_sha256"])
                     if not intact_repair:
                         raise ValueError(f"Questão {qid} mudou após a proposta; transação revertida.")
@@ -411,8 +540,11 @@ def apply_repair(proposal_path, *, db_path=DB_PATH):
                 with source_pdf(proposal["gabarito_fonte"]) as pdf:
                     page = pdf.pages[region["page"] - 1]
                     size, rotation = (page.width, page.height), page.rotation or 0
+                answer_scope = {**proposal["escopo"],
+                                "metodo_evidencia_gabarito": proposal["evidencia_gabarito"].get("metodo", "")}
                 ids.append(add_evidence(version.id, answer_source, part="gabarito", page=region["page"], bounds=region["bbox"],
-                    coordinate_system="pdf-point; origem superior esquerda", page_size=size, rotation=rotation, scope=proposal["escopo"]))
+                    coordinate_system="pdf-point; origem superior esquerda", page_size=size, rotation=rotation,
+                    scope=answer_scope, excerpt=proposal["evidencia_gabarito"].get("scope_excerpt")))
                 manifest = {"regra": AUTOMATIC_RULE_VERSION, "numero_oficial": data["numero_oficial"], "gabarito": data["gabarito"],
                     "escopo": proposal["escopo"], "identidade": {"catalogo_chave": proposal["catalogo_chave"],
                     "catalogo_sha256": report["catalogo_sha256"], "conteudo_termos": [data["enunciado"]], "gabarito_termos": [str(data["numero_oficial"])]},

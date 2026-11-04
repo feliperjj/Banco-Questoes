@@ -46,7 +46,7 @@ def versao_da_selecao(value):
 
 
 def cabecalho_codigo_cargo(linha):
-    match = re.match(r"(?i)^\s*([A-Z]\d{2,})\s+(.+?)\s*$", linha)
+    match = re.match(r"(?i)^\s*([A-Z]\d{2,}(?=\s|[-–:])|\d{3,}(?=\s*[-–:]))\s*(?:[-–:]\s*)?(.+?)\s*$", linha)
     if not match:
         return None
     title = re.split(r"(?i)\s*\(\s*c[oó]d\.?\s*(?:da\s+)?vaga\s*:", match.group(2), maxsplit=1)[0].strip(" -–—")

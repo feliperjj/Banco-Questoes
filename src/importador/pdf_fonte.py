@@ -30,7 +30,7 @@ def readable_source_page(page):
         return cached
     original = page
     if hasattr(page, "dedupe_chars"):
-        page = page.dedupe_chars(tolerance=.3)
+        page = _dedupe_source_page(page)
     if hasattr(page, "filter"):
         from .pdf_texto import _pagina_sem_texto_rotacionado
         page = _pagina_sem_texto_rotacionado(page)
@@ -42,6 +42,27 @@ def readable_source_page(page):
     # outro documento e não reaproveita esta leitura derivada.
     original._readable_source_page_cache = page
     return page
+
+
+def _dedupe_source_page(page):
+    """Mantém a regra do pdfplumber, com busca linear da ordem dos caracteres."""
+    from pdfplumber.page import FilteredPage
+    from pdfplumber.utils import dedupe_chars
+
+    class IndexedChars(list):
+        def __init__(self, chars):
+            super().__init__(chars)
+            self.positions = {}
+            for index, char in enumerate(self):
+                self.positions.setdefault(id(char), index)
+
+        def index(self, char):
+            return self.positions[id(char)]
+
+    result = FilteredPage(page, lambda obj: True)
+    result._objects = {kind: objects for kind, objects in page.objects.items()}
+    result._objects['char'] = dedupe_chars(IndexedChars(page.chars), tolerance=.3)
+    return result
 
 
 def _norm(value: str) -> str:
@@ -437,7 +458,7 @@ def extract_pdf_source(path, *, expected_questions: list[dict], asset_dir: Path 
                                        extra_attrs=["fontname", "size"])
             for word in words:
                 token = str(word.get("text", ""))
-                if (token.isdigit() and 1 <= int(token) <= 70
+                if (re.fullmatch(r"[0-9]+", token) and 1 <= int(token) <= 70
                         and "Bold" in str(word.get("fontname", ""))
                         and float(word.get("size", 0)) >= 10
                         and (28 <= float(word.get("x0", 0)) <= 38 or 310 <= float(word.get("x0", 0)) <= 320)
@@ -455,7 +476,7 @@ def extract_pdf_source(path, *, expected_questions: list[dict], asset_dir: Path 
         fgv_words = page.extract_words(x_tolerance=2, y_tolerance=3,
                                        extra_attrs=["fontname", "size"])
         fgv_markers = [w for w in fgv_words
-                       if str(w.get("text", "")).isdigit()
+                       if re.fullmatch(r"[0-9]+", str(w.get("text", "")))
                        and 1 <= int(w["text"]) <= 200
                        and "Calibri" in str(w.get("fontname", ""))
                        and 7.5 <= float(w.get("size", 0)) <= 9.5

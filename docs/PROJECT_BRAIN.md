@@ -15,13 +15,54 @@ Este arquivo é a referência operacional antes de qualquer alteração. Ele reg
 | Reconhecimento documental | PDF + estrutura | `src/importador/perfis/documentos.py`, `perfis/registro.py` | perfis e evidências por documento |
 | Associação documental | caderno + gabarito + escopo | `src/importador/associacao_documental.py` | correspondência, ambiguidade ou pendências |
 | Certificação de importação | conteúdo + gabarito + regiões | `src/importador/lote_verificado.py` | questões elegíveis ou pendentes |
-| Releitura com IA local | recorte + fonte íntegra + campo | `src/importador/ia_revisao.py`, `ia_runtime.py`, `ia_ocr.py` | leituras e proposta pendente, sem aprovação |
+| Correção de questão | campo + fonte íntegra opcional | `src/models/review_workflow.py` | correção manual em nova versão pendente |
 | Lote | questões + tokens | `src/importador/lote.py` | gabaritos/classificação aplicados |
 | Persistência | dicionários | `src/models/questoes_repo.py` | questões, provas, tentativas |
 | UI | páginas PySide6 | `src/ui/main_window.py` | navegação e interação |
 | Estilo | QSS | `src/ui/styles.qss` | aparência global |
 
 Fluxo de importação:
+
+Importações manuais de PDF preparam a apresentação original na revisão,
+independentemente de já existir PDF de gabarito. A questão e o texto de apoio
+usam recortes separados; questões com o mesmo apoio compartilham o arquivo
+de imagem. O texto extraído continua disponível para pesquisa e edição.
+Os recursos são vinculados ao hash do caderno e ao número oficial no registro
+`apresentacao_original` da extração. Fonte ou imagem alterada, âncora ambígua,
+alternativas incompletas ou apoio sem recorte impedem a liberação dessa nova
+importação. A apresentação não confirma o gabarito. Importações antigas
+preservam seu contrato anterior até uma nova importação explícita.
+
+A revisão abre no original com confirmação explícita de conteúdo ou resposta;
+o texto extraído e os dados detalhados ficam em opções secundárias. A página
+selecionada e a decisão são gravadas na mesma transação. A fila permite seguir
+para outras questões da prova; ao fechar, a prévia atualiza a disponibilidade.
+Confirmações, escopo e justificativa não são transportados entre questões.
+Na conferência visual não há campos de nome ou justificativa: a ação explícita
+é registrada como Usuário local, com descrição gerada para conteúdo, resposta
+ou alerta. A confirmação continua exigindo a marcação e o clique do usuário.
+Decisões avançadas têm seus próprios botões dentro da aba de opções; o rodapé
+mostra somente a confirmação da etapa principal, sem ações duplicadas.
+Depois de salvar, as imagens e o apoio permanecem disponíveis em Provas importadas.
+No passo de revisão de PDF, o importador usa o modo simplificado do editor:
+imagem original e seletor de resposta; os editores textuais e a classificação
+ficam na tela Questões. DOCX conserva sua revisão textual. Ao terminar de
+salvar a prova inteira, a revisão dá lugar ao resumo e ao botão Abrir prova,
+com a opção de iniciar outra importação. A prévia de um recorte incompleto
+permanece visível com aviso, sem conferir elegibilidade.
+Na consulta da prova, um recorte pendente também pode ser exibido como prévia,
+desde que a fonte e as imagens conservem seus hashes, com aviso de incompletude.
+Essa prévia não libera a questão para resolução. Quando o recorte original é
+exibido, a consulta não repete enunciado nem alternativas em texto abaixo dele.
+As medidas da conferência usam três casas decimais para que o arredondamento
+dos controles não coloque a borda direita de uma página fracionária fora do PDF.
+
+Os recortes geométricos podem ser reaproveitados em memória (até quatro
+entradas) entre a prévia e o salvamento. A chave inclui o SHA-256 real do PDF,
+os campos usados para localizar a questão e a pasta de imagens. Cada uso
+reconfere os hashes das imagens e do PDF e devolve uma cópia independente;
+decisões de liberação continuam sendo reavaliadas. A remoção de caracteres
+sobrepostos mantém a regra do pdfplumber e evita sua busca quadrática de ordem.
 
 ```text
 arquivo -> extrair_texto -> parsear_questoes -> revisar/aplicar gabarito
@@ -105,9 +146,8 @@ criar_prova -> listar provas pendentes -> iniciar_tentativa
 - Diálogos e mensagens visíveis ao usuário devem estar em português e explicar uma ação possível.
 - A revisão guiada usa a lista filtrada de questões, diagnostica em worker e navega sem transportar decisões, escopo ou justificativa da questão anterior. Reabrir a fila sempre reavalia a autoridade do domínio.
 - Correções parciais verificam a versão base dentro de transação, alteram apenas o campo selecionado e registram execução própria. A nova versão não herda decisões/certificado/apresentação automática da versão anterior. Tentativas existentes conservam seus snapshots.
-- A releitura assistida do recorte propõe texto sem gravar ou aprovar. Fonte ausente/alterada bloqueia a releitura e a aplicação da proposta. Sem texto extraível, a interface orienta correção manual; não presume sucesso por OCR.
-- A opção separada **Conferir com IA local** pode confrontar PDF/OCR/IA. Alternativa exige marcador físico único e limites suficientes; ausência, recorte cortado ou delimitação ambígua não chama o modelo. Uma saída `encontrado=true` não comprova fidelidade. Toda proposta permanece sujeita à conferência e ao fluxo normal de correção, nunca a certificado automático. OCR e inferência usam processos próprios canceláveis. Cache de transcrição inclui fonte/imagem/alvo/modelo/configuração e não guarda aprovação. Exemplos de treino exigem confirmação humana explícita, preservando separação por fonte/prova; veja `docs/IA_LOCAL.md`.
-- **Triar lista automaticamente** usa só a seleção filtrada, mantém uma sessão de OCR/IA por lote e não grava no acervo. O filtro inicial esconde campos cujo valor salvo foi mantido, sem aprová-los; pendências documentais de enunciado, contexto, imagem e gabarito continuam visíveis. Cancelamento preserva resultados parciais válidos. Alterações de fonte/versão invalidam propostas; salvar sem mudança não apaga pendências. Após correção real, só a questão editada é reanalisada, sem perder as outras linhas.
+- A releitura textual do recorte usa apenas texto presente no PDF. Fonte ausente ou alterada bloqueia a leitura e a aplicação da correção. Sem texto extraível, a interface orienta correção manual; não presume sucesso por OCR.
+- As pendências são conferidas pela pessoa com o original. Não há análise assistida por IA nem triagem automática de questões.
 - O prefetch de elegibilidade aceita IDs e carrega apenas alternativas, versões e fontes relacionadas. A contagem filtrada usa lotes de até 250 e a fila usa até 100; leituras fora do escopo usam o banco normalmente. O snapshot termina com a leitura e nunca envolve gravações.
 - Listagem de provas e contagem usam um snapshot de arquivos por operação: hashes continuam reais; caminhos/metadados compartilhados são reaproveitados e reconferidos ao terminar. Mudança durante a leitura impede devolver a contagem. Nada persiste entre operações; criação/início de prova continuam revalidando sem esse snapshot de leitura.
 - Apenas versões com revisão humana suficiente ou certificado da regra atual precisam preparar recursos para elegibilidade. Essa triagem só pode descartar; a liberação continua vindo de `assess_version`. A pré-leitura de hashes usa até oito workers de I/O, sem SQLite/PDF/Qt nesses workers.

@@ -288,7 +288,7 @@ class ImportacaoPage(QWidget):
         right_box.setContentsMargins(0, 0, 0, 0)
         self.lbl_confianca = _texto("Selecione uma questão para revisar.", "section-hint")
         right_box.addWidget(self.lbl_confianca)
-        self.editor = QuestionEditor()
+        self.editor = QuestionEditor(import_mode=True)
         self.painel_edicao = self.editor
         self.editor.changed.connect(self._editar_rascunho)
         right_box.addWidget(self.editor, 1)
@@ -296,12 +296,42 @@ class ImportacaoPage(QWidget):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([210, 540])
         box.addWidget(self.splitter, 1)
+        self.saved_summary = QWidget()
+        summary_layout = QVBoxLayout(self.saved_summary)
+        self.saved_summary_text = QLabel()
+        self.saved_summary_text.setTextFormat(Qt.PlainText)
+        self.saved_summary_text.setWordWrap(True)
+        self.saved_summary_text.setObjectName('section-title')
+        summary_layout.addWidget(self.saved_summary_text)
+        hint = QLabel('A prova está em Provas importadas. As correções de texto e a classificação ficam na tela Questões.')
+        hint.setWordWrap(True)
+        summary_layout.addWidget(hint)
+        new_import = QPushButton('Importar outra prova')
+        new_import.setObjectName('secondary-button')
+        new_import.clicked.connect(self.selecionar_arquivo)
+        summary_layout.addWidget(new_import, alignment=Qt.AlignLeft)
+        summary_layout.addStretch()
+        box.addWidget(self.saved_summary, 1)
+        self.saved_summary.hide()
         self.steps.addTab(page, "3  Revisão")
 
     def _sync(self, *args):
         busy = self.ocupada
         tem = bool(self.session.questoes)
         pendentes = self.session.pendentes
+        finished = bool(tem and not pendentes and self._ultima_verificacao and self._ultima_verificacao.get('prova_id'))
+        self.saved_summary.setVisible(finished)
+        self.splitter.setVisible(not finished)
+        self.nova_versao_checkbox.setVisible(not finished)
+        self.classificar_btn.setVisible(not finished and not self.session.caminho.lower().endswith('.pdf'))
+        if finished:
+            result = self._ultima_verificacao
+            quantity = len(self.session.questoes)
+            noun = 'questão' if quantity == 1 else 'questões'
+            self.saved_summary_text.setText(f"Prova salva: {quantity} {noun}.\n"
+                f"Prontas para resolver: {result.get('certificadas', 0)} · Precisam de revisão: {len(result.get('pendentes', []))}")
+            self.instrucoes_toggle.hide()
+            self.instrucoes_editor.hide()
         for index in (1, 2):
             self.steps.setTabEnabled(index, tem)
         self.steps.tabBar().setEnabled(not busy)
@@ -326,31 +356,38 @@ class ImportacaoPage(QWidget):
         self.progress.setVisible(busy)
         step = self.steps.currentIndex()
         self.btn_anterior.setEnabled(step > 0 and not busy)
+        self.btn_anterior.setVisible(not finished)
         self.btn_proxima.setVisible(step < 2)
         self.btn_proxima.setEnabled(tem and not busy)
         self.btn_proxima.setText("Revisar questões" if step == 1 else "Continuar")
-        self.btn_salvar_todas.setVisible(step == 2)
-        self.btn_salvar_questao.setVisible(step == 2)
+        self.btn_salvar_todas.setVisible(step == 2 and not finished)
+        self.btn_salvar_questao.setVisible(step == 2 and not finished)
         self.btn_salvar_todas.setEnabled(bool(pendentes) and not busy)
-        self.btn_salvar_todas.setText(f"Salvar pendentes ({len(pendentes)})")
+        self.btn_salvar_todas.setText(f"Salvar questões ({len(pendentes)})" if pendentes else 'Tudo salvo')
         editavel = self.current_index in pendentes and not busy
-        self.editor.setEnabled(editavel)
+        self.editor.setEnabled(not busy)
+        self.editor.set_editable(editavel)
         self.btn_salvar_questao.setEnabled(editavel)
         self.btn_cancelar.setVisible(busy)
         self.btn_cancelar.setEnabled(busy and not self.task.cancellation_requested)
         self.btn_cancelar.setText("Cancelando…" if self.task.cancellation_requested else "Cancelar operação")
         saved = bool(self._ultima_verificacao and self._ultima_verificacao.get("prova_id"))
         self.btn_abrir_prova.setVisible(saved)
-        self.btn_gerar_simulado.setVisible(saved)
+        self.btn_gerar_simulado.setVisible(saved and not finished)
         self.btn_abrir_prova.setEnabled(not busy)
         self.btn_gerar_simulado.setEnabled(not busy)
         if tem:
             com_resposta = sum(bool(q.get("gabarito")) for q in self.session.questoes)
             expected = self._quantidade_esperada if self._quantidade_esperada is not None else "não informadas"
-            resumo = f"Esperadas: {expected} · Extraídas: {len(self.session.questoes)} · Com resposta: {com_resposta} · Salvas: {len(self.session.salvas)}"
+            total, saved_count = len(self.session.questoes), len(self.session.salvas)
+            found_label = 'questão encontrada' if total == 1 else 'questões encontradas'
+            saved_label = 'salva' if saved_count == 1 else 'salvas'
+            resumo = f"{total} {found_label} · {com_resposta} com resposta · {saved_count} {saved_label}"
+            self.resumo.setToolTip(f'Quantidade esperada na prova: {expected}')
             if self._ultima_verificacao:
                 result = self._ultima_verificacao
-                resumo += f"\nÚltimo lote — verificadas: {result.get('verificadas', 0)} · Elegíveis: {result.get('certificadas', 0)} · Pendentes: {len(result.get('pendentes', []))}"
+                resumo += f"\nProntas para resolver: {result.get('certificadas', 0)} · Precisam de revisão: {len(result.get('pendentes', []))}"
+                self.btn_abrir_prova.setText('Abrir prova')
             self.resumo.setText(resumo)
 
     def _informar(self, texto, erro=False):
@@ -839,15 +876,19 @@ class ImportacaoPage(QWidget):
         resumo = " ".join(q.get("enunciado", "").split())
         numero, motivo = numero_oficial_explicitamente_extraido(q)
         rotulo = f"Questão {numero}" if numero is not None else f"Item visual {indice + 1} · número pendente"
+        if self.session.caminho.lower().endswith('.pdf'):
+            return f'{rotulo} · {status}'
         return f"{rotulo}  ·  {status}\n{resumo[:27]}{'…' if len(resumo) > 27 else ''}"
 
     def carregar_edicao(self, item, previous=None):
         self.current_index = item.data(Qt.UserRole) if item else None
         if item:
             q = self.session.questoes[self.current_index]
-            self.editor.load(q)
+            self.editor.load(dict(q, original_pdf=True) if self.session.caminho.lower().endswith('.pdf') else q)
+            hint = ('Confira a imagem e a resposta' if self.session.caminho.lower().endswith('.pdf') else
+                    'Confira o texto extraído' if q.get('confianca') != 'alta' else 'Revise enunciado e alternativas')
             self.lbl_confianca.setText("Salva no acervo · edite na tela Questões" if self.current_index in self.session.salvas else
-                                      f"{self._item_text(self.current_index).splitlines()[0]} · {'Confira o texto extraído' if q.get('confianca') != 'alta' else 'Revise enunciado e alternativas'}")
+                                      f"{self._item_text(self.current_index).splitlines()[0]} · {hint}")
         else:
             self.editor.load({})
             self.lbl_confianca.setText("Nenhuma questão neste filtro.")

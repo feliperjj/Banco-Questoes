@@ -88,6 +88,10 @@ def _apresentacao_fonte(version):
     automatic = get_automatic_validation(version.id)
     if automatic["valida"]:
         return dict(automatic["manifesto"]["apresentacao"], verificacao="automatica")
+    from src.importador.apresentacao_original import carregar_apresentacao
+    imported = carregar_apresentacao(version)
+    if imported:
+        return imported
     if not version.execucao_extracao_id or not version.documento_fonte_id:
         return None
     extraction = version.execucao_extracao
@@ -425,7 +429,7 @@ def criar_prova_cadastrada(
 
 @_verificar_fontes_em_lote
 @_fontes_para_leitura
-def listar_provas_cadastradas() -> list[dict]:
+def listar_provas_cadastradas(prova_id=None) -> list[dict]:
     """Lista provas de origem e indica se já podem gerar uma nova prova."""
     init_db()
     total = fn.COUNT(ProvaCadastradaQuestao.questao).alias("qtd_questoes")
@@ -457,6 +461,8 @@ def listar_provas_cadastradas() -> list[dict]:
         .group_by(ProvaCadastrada.id)
         .order_by(ProvaCadastrada.criada_em.desc())
     )
+    if prova_id is not None:
+        query = query.where(ProvaCadastrada.id == prova_id)
     records = list(query)
     if not records:
         return []
@@ -606,6 +612,9 @@ def consultar_questoes_importadas(prova_cadastrada_id=None, *, questao_ids=None)
         version = _ultima_versao_questao(qid)
         if version:
             data["apresentacao_fonte"] = _apresentacao_fonte(version)
+            if not data['apresentacao_fonte']:
+                from src.importador.apresentacao_original import carregar_apresentacao
+                data['previa_original'] = carregar_apresentacao(version, permitir_pendente=True)
         result.append(data)
     return result
 

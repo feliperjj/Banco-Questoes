@@ -13,6 +13,14 @@
     "confirmado": true,
     "evidencia": "Mesmo órgão MPES, cargo e tipo de prova explícitos no caderno e no gabarito"
   },
+  "analista_analise_de_sistema_desenvolvimento_de_sistema.pdf": {
+    "gabarito": "gabarito_definitivo_cfmv.pdf",
+    "cargo": "Desenvolvimento de Sistema",
+    "codigo": "104",
+    "prova": "Prova 1",
+    "confirmado": true,
+    "evidencia": "IADES/CFMV 2025: código 104 e Prova 1, Desenvolvimento de Sistema, confirmados no caderno e no gabarito definitivo oficial"
+  },
   "lote_2026_08_22/analista_administrativo_iii_analista_de_sistemas.pdf": {
     "gabarito": "lote_2026_08_22/gabarito-2.pdf",
     "cargo": "ANALISTA LEGISLATIVO III - ANALISTA DE SISTEMAS",
